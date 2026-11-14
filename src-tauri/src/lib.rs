@@ -214,7 +214,7 @@ pub fn run() {
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("铃 气泡")
-            .inner_size(380.0, 120.0)
+            .inner_size(420.0, 150.0)
             .resizable(false)
             .decorations(false)
             .transparent(true)

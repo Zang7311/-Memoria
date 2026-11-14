@@ -1,6 +1,6 @@
 <!-- 《铃·记忆体》气泡弹窗（AI-6 任务 6）
      独立半透明气泡窗口：监听 monitor-trigger 事件 → 显示铃的回复
-     显示 3 秒后自动隐藏；点击 → 恢复主窗口并聚焦 -->
+     显示时长按字数自动拉长（8~18 秒，鼠标悬停时暂停）；点击 → 恢复主窗口并聚焦 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { currentMonitor, getCurrentWindow, LogicalPosition, primaryMonitor } from '@tauri-apps/api/window'
@@ -21,9 +21,44 @@ const windowTitle = ref('')
 
 let hideTimer: number | undefined
 let unlisten: (() => void) | undefined
+let hideDeadline = 0
+let remaining: number | null = null
 
-// 显示时长（毫秒），可在设置扩展；默认 3 秒
-const DURATION = 3000
+/** 按当前内容长度起一个隐藏定时器 */
+function startHideTimer() {
+  if (hideTimer) clearTimeout(hideTimer)
+  const ms = remaining ?? durationFor(message.value)
+  remaining = null
+  hideDeadline = Date.now() + ms
+  hideTimer = window.setTimeout(() => {
+    visible.value = false
+    win.hide()
+  }, ms)
+}
+
+// 鼠标停在气泡上时暂停倒计时，移开后 2 秒再收（方便慢慢读）
+function pauseHide() {
+  if (!hideTimer) return
+  clearTimeout(hideTimer)
+  hideTimer = undefined
+  remaining = Math.max(2000, hideDeadline - Date.now())
+}
+function resumeHide() {
+  if (visible.value) {
+    if (hideTimer) clearTimeout(hideTimer)
+    hideTimer = window.setTimeout(() => {
+      visible.value = false
+      win.hide()
+    }, 2000)
+  }
+}
+
+// 显示时长（毫秒）：基础 8 秒，每多一个字加 70ms，上限 18 秒。
+// 之前固定 3 秒，字还没看完就消失了（主人 2026-11-14 反馈）。
+function durationFor(text: string): number {
+  const ms = 8000 + Array.from(text).length * 70
+  return Math.min(18000, Math.max(8000, ms))
+}
 
 onMounted(async () => {
   // 定位到屏幕右下角（monitor.size 是物理像素，除以 scaleFactor 换算逻辑坐标）
@@ -33,8 +68,8 @@ onMounted(async () => {
       const scale = monitor.scaleFactor || 1
       const lw = Math.round(monitor.size.width / scale)
       const lh = Math.round(monitor.size.height / scale)
-      const w = 380
-      const h = 120
+      const w = 420
+      const h = 150
       await win.setPosition(
         new LogicalPosition(Math.max(0, lw - w - 24), Math.max(0, lh - h - 24)),
       )
@@ -46,11 +81,7 @@ onMounted(async () => {
     appName.value = payload.app_name
     windowTitle.value = payload.window_title
     visible.value = true
-    if (hideTimer) clearTimeout(hideTimer)
-    hideTimer = window.setTimeout(() => {
-      visible.value = false
-      win.hide()
-    }, DURATION)
+    startHideTimer()
     win.show().catch(() => {})
   })
 })
@@ -72,7 +103,7 @@ async function onClickBubble() {
 </script>
 
 <template>
-  <div class="bubble-shell" @click="onClickBubble">
+  <div class="bubble-shell" @click="onClickBubble" @mouseenter="pauseHide" @mouseleave="resumeHide">
     <transition name="fade">
       <div v-if="visible" class="bubble-card">
         <div class="bubble-head">
@@ -101,14 +132,16 @@ async function onClickBubble() {
   -webkit-user-select: none;
 }
 .bubble-card {
-  width: 364px;
+  width: 400px;
   border-radius: 16px;
-  background: linear-gradient(135deg, rgba(255, 211, 224, 0.95), rgba(201, 228, 255, 0.95));
-  color: var(--text-suzu, #4a3641);
-  padding: 12px 14px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  /* 深色底 + 亮字：之前是浅粉浅蓝底配浅色字，对比度太低看不清（主人 2026-11-14 反馈） */
+  background: linear-gradient(135deg, rgba(24, 20, 28, 0.97), rgba(40, 34, 48, 0.97));
+  color: #f7f1f5;
+  padding: 12px 16px 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: pointer;
+  backdrop-filter: blur(6px);
 }
 .bubble-head {
   display: flex;
@@ -120,7 +153,7 @@ async function onClickBubble() {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.75);
+  background: rgba(255, 255, 255, 0.9);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -134,8 +167,9 @@ async function onClickBubble() {
   font-size: var(--fs-13);
 }
 .ctx {
-  font-size: var(--fs-11);
-  opacity: 0.65;
+  font-size: var(--fs-12, 12px);
+  color: rgba(255, 255, 255, 0.72);
+  opacity: 1;
   margin-left: auto;
   max-width: 180px;
   overflow: hidden;
@@ -143,17 +177,18 @@ async function onClickBubble() {
   white-space: nowrap;
 }
 .bubble-text {
-  font-size: var(--fs-13);
-  line-height: 1.5;
-  word-break: break-all;
-  max-height: 56px;
+  font-size: var(--fs-15, 15px);
+  line-height: 1.6;
+  word-break: break-word;
+  white-space: pre-wrap;
+  max-height: 96px;
   overflow: hidden;
 }
 .bubble-hint {
-  margin-top: 6px;
+  margin-top: 8px;
   text-align: right;
-  font-size: var(--fs-10);
-  opacity: 0.55;
+  font-size: var(--fs-11, 11px);
+  color: rgba(255, 255, 255, 0.66);
 }
 .fade-enter-active,
 .fade-leave-active {
