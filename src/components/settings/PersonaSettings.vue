@@ -16,12 +16,15 @@ import { toastErr, toastOk } from '../../utils/toast'
 import { nativePetConfig, nativePetRestart, nativePetStatus, nativePetSync, saveUiImage, type NativePetStatus } from '../../utils/tauri'
 import { useDesktopStore } from '../../stores/desktopStore'
 import { ensureSettingsLoaded } from './shared'
+import { registerSettingsDraft } from './drafts'
 
+const props = withDefaults(defineProps<{ section?: 'chat' | 'appearance' }>(), { section: 'appearance' })
 const setting = useSettingStore()
 const milestone = useMilestoneStore()
 const desktop = useDesktopStore()
 
 // ==================== 个性化 ====================
+const replyDepth = ref(2)
 const mixRate = ref(8)
 const selfName = ref('铃')
 const userName = ref('主人')
@@ -37,13 +40,27 @@ async function pickPersona(id: string) {
   await setting.update({ persona: id }).catch((e) => toastErr(`切换人格失败：${e}`))
 }
 
-async function savePersona() {
-  await setting.update({
-    language_mix_rate: mixRate.value,
-    self_name: selfName.value,
-    user_name: userName.value,
-  })
-  toastOk('个性化设置已保存')
+const personaBaseline = ref('')
+const appearanceBaseline = ref('')
+const draftsReady = ref(false)
+function personaSnapshot() {
+  return JSON.stringify([mixRate.value, selfName.value, userName.value, replyDepth.value])
+}
+async function savePersona(): Promise<boolean> {
+  try {
+    await setting.update({
+      depth: replyDepth.value,
+      language_mix_rate: mixRate.value,
+      self_name: selfName.value,
+      user_name: userName.value,
+    })
+    personaBaseline.value = personaSnapshot()
+    toastOk('个性化设置已保存')
+    return true
+  } catch {
+    toastErr('个性化设置保存失败，请重试')
+    return false
+  }
 }
 
 // ==================== 桌宠（悬浮球） ====================
@@ -170,8 +187,6 @@ type ThemeKey = 'light' | 'dark' | 'win10' | 'edge' | 'minimal' | 'ios-flat' | '
 const THEME_ITEMS = [
   { id: 'dark', label: '深色' },
   { id: 'light', label: '亮色' },
-]
-const STYLE_ITEMS = [
   { id: 'win10', label: 'Win10' },
   { id: 'edge', label: '微软浏览器' },
   { id: 'minimal', label: '极简文字' },
@@ -194,54 +209,68 @@ async function setEmojiMode(m: string) {
   toastOk(`Emoji 显示已设为：${mode === 'off' ? '关闭' : mode === 'partial' ? '局部' : '全部'}`)
 }
 
-// 自定义颜色：后端存的是可空字符串，输入框要的是字符串，这里统一转一层
-function colorModel(key: 'accentColor' | 'dangerColor' | 'bgColor' | 'bubbleUserColor' | 'bubbleSuzuColor') {
-  return computed({
-    get: () => setting[key] ?? '',
-    set: (v: string) => {
-      setting[key] = v
-    },
-  })
+// 自定义外观使用独立草稿，应用时才写入配置。
+const accentColor = ref('')
+const dangerColor = ref('')
+const bgColor = ref('')
+const bgImage = ref('')
+const avatarSuzu = ref('')
+const avatarUser = ref('')
+const bubbleUserColor = ref('')
+const bubbleSuzuColor = ref('')
+const uiRadius = ref(12)
+function appearanceSnapshot() {
+  return JSON.stringify([accentColor.value, dangerColor.value, bgColor.value, bgImage.value,
+    avatarSuzu.value, avatarUser.value, bubbleUserColor.value, bubbleSuzuColor.value, uiRadius.value])
 }
-const accentColor = colorModel('accentColor')
-const dangerColor = colorModel('dangerColor')
-const bgColor = colorModel('bgColor')
-const bubbleUserColor = colorModel('bubbleUserColor')
-const bubbleSuzuColor = colorModel('bubbleSuzuColor')
-const bgImage = computed({
-  get: () => setting.bgImage ?? '',
-  set: (v: string) => {
-    setting.bgImage = v
-  },
-})
-const avatarSuzu = computed({
-  get: () => setting.avatarSuzu ?? '',
-  set: (v: string) => {
-    setting.avatarSuzu = v
-  },
-})
-const avatarUser = computed({
-  get: () => setting.avatarUser ?? '',
-  set: (v: string) => {
-    setting.avatarUser = v
-  },
-})
+function syncAppearance() {
+  accentColor.value = setting.accentColor ?? ''
+  dangerColor.value = setting.dangerColor ?? ''
+  bgColor.value = setting.bgColor ?? ''
+  bgImage.value = setting.bgImage ?? ''
+  avatarSuzu.value = setting.avatarSuzu ?? ''
+  avatarUser.value = setting.avatarUser ?? ''
+  bubbleUserColor.value = setting.bubbleUserColor ?? ''
+  bubbleSuzuColor.value = setting.bubbleSuzuColor ?? ''
+  uiRadius.value = setting.uiRadius ?? 12
+  appearanceBaseline.value = appearanceSnapshot()
+}
+const personaDirty = computed(() => draftsReady.value && personaSnapshot() !== personaBaseline.value)
+const appearanceDirty = computed(() => draftsReady.value && appearanceSnapshot() !== appearanceBaseline.value)
 
-async function saveUiCustom() {
-  await setting.update({
-    accent_color: setting.accentColor || null,
-    danger_color: setting.dangerColor || null,
-    bg_color: setting.bgColor || null,
-    bg_image: setting.bgImage || null,
-    bubble_user_color: setting.bubbleUserColor || null,
-    bubble_suzu_color: setting.bubbleSuzuColor || null,
-    avatar_suzu: setting.avatarSuzu || null,
-    avatar_user: setting.avatarUser || null,
-    ui_radius: setting.uiRadius ?? null,
-  })
-  toastOk('外观自定义已保存')
-  // P3：第一次自定义外观里程碑（幂等）
-  milestone.record('first_custom', '第一次自定义外观').catch(() => {})
+async function saveUiCustom(): Promise<boolean> {
+  try {
+    await setting.update({
+      accent_color: accentColor.value || null,
+      danger_color: dangerColor.value || null,
+      bg_color: bgColor.value || null,
+      bg_image: bgImage.value || null,
+      bubble_user_color: bubbleUserColor.value || null,
+      bubble_suzu_color: bubbleSuzuColor.value || null,
+      avatar_suzu: avatarSuzu.value || null,
+      avatar_user: avatarUser.value || null,
+      ui_radius: uiRadius.value,
+    })
+    appearanceBaseline.value = appearanceSnapshot()
+    toastOk('外观自定义已保存')
+    milestone.record('first_custom', '第一次自定义外观').catch(() => {})
+    return true
+  } catch {
+    toastErr('外观设置保存失败，请重试')
+    return false
+  }
+}
+if (props.section === 'chat') registerSettingsDraft('个性化', { dirty: personaDirty, save: savePersona })
+if (props.section === 'appearance') registerSettingsDraft('外观', { dirty: appearanceDirty, save: saveUiCustom })
+
+async function switchPreset(name: string) {
+  if (appearanceDirty.value) return
+  try {
+    await setting.switchThemePreset(name)
+    syncAppearance()
+  } catch {
+    toastErr('主题组合切换失败，请重试')
+  }
 }
 
 // —— 自定义主题组合 ——
@@ -279,7 +308,7 @@ async function onBgFile(e: Event) {
   if (!f) return
   try {
     const path = await saveUiImage(await fileToDataUrl(f), 'bg')
-    setting.bgImage = path
+    bgImage.value = path
     toastOk('背景图已选择，点击「应用自定义外观」生效')
   } catch (err) {
     toastErr(`选择失败：${err}`)
@@ -293,7 +322,7 @@ async function onAvatarFile(e: Event) {
   if (!f) return
   try {
     const path = await saveUiImage(await fileToDataUrl(f), 'avatar')
-    setting.avatarSuzu = path
+    avatarSuzu.value = path
     toastOk('头像已选择，点击「应用自定义外观」生效')
   } catch (err) {
     toastErr(`选择失败：${err}`)
@@ -307,7 +336,7 @@ async function onUserAvatarFile(e: Event) {
   if (!f) return
   try {
     const path = await saveUiImage(await fileToDataUrl(f), 'user')
-    setting.avatarUser = path
+    avatarUser.value = path
     toastOk('你的头像已选择，点击「应用自定义外观」生效')
   } catch (err) {
     toastErr(`选择失败：${err}`)
@@ -317,25 +346,37 @@ async function onUserAvatarFile(e: Event) {
 }
 
 onMounted(async () => {
-  // 桌宠进程重启后默认是「开」，这里把应用的当前值对齐过去
-  void nativePetConfig(setting.nativePetSpeech).catch(() => { /* 忽略 */ })
   await ensureSettingsLoaded()
+  if (props.section === 'appearance') {
+    void nativePetConfig(setting.nativePetSpeech).catch(() => { /* 忽略 */ })
+  }
+  replyDepth.value = setting.depth
   mixRate.value = setting.languageMixRate
   selfName.value = setting.selfName
   userName.value = setting.userName
-  await refreshNativePet()
+  personaBaseline.value = personaSnapshot()
+  syncAppearance()
+  draftsReady.value = true
+  if (props.section === 'appearance') await refreshNativePet()
 })
 </script>
 
 <template>
   <div class="page">
     <!-- VBIL 虚拟形象（既有组件，样式留给它自己的批次） -->
-    <VBILSettings />
+    <VBILSettings v-if="props.section === 'appearance'" />
 
     <!-- 个性化 -->
-    <AppCard title="个性化">
+    <AppCard v-if="props.section === 'chat'" title="对话偏好">
       <AppField label="形象人格" hint="决定铃的说话风格，切换立即生效（API 模式下才用得到）。">
         <AppTabs :model-value="setting.persona" :items="PERSONA_OPTIONS" @update:model-value="pickPersona" />
+      </AppField>
+      <AppField label="回复思考深度" hint="影响思考的深入程度，具体效果取决于模型。">
+        <input v-model.number="replyDepth" class="range" type="range" min="1" max="4" step="1" />
+        <p class="status-line">当前：{{ ['快速', '平衡', '深入', '认真思考'][replyDepth - 1] }}</p>
+      </AppField>
+      <AppField label="Emoji 显示" hint="控制回复中的 Emoji 显示范围，切换后立即保存。">
+        <AppTabs :items="EMOJI_ITEMS" :model-value="setting.emojiMode" @update:model-value="setEmojiMode" />
       </AppField>
       <AppField label="日语修饰词浓度" hint="0-30；越高铃说话越带日语腔调，0 就是纯中文。">
         <input v-model.number="mixRate" class="range" type="range" min="0" max="30" />
@@ -357,7 +398,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 桌宠：形态三选一（Live2D 独立小窗 / 应用内圆球 / 不显示） -->
-    <AppCard title="桌宠">
+    <AppCard v-if="props.section === 'appearance'" title="桌宠">
       <p class="muted">
         桌面上陪你工作的小铃。只有一种会跑：Live2D 是全身体、独立小窗；圆球是应用内的圆形小窗。两个都不会同时开。
       </p>
@@ -425,19 +466,14 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 外观 -->
-    <AppCard title="外观">
-      <AppField label="主题">
+    <AppCard v-if="props.section === 'appearance'" title="外观">
+      <AppField label="界面主题">
         <AppTabs :items="THEME_ITEMS" :model-value="setting.theme" @update:model-value="onTheme" />
-      </AppField>
-      <AppField label="风格">
-        <AppTabs :items="STYLE_ITEMS" :model-value="setting.theme" @update:model-value="onTheme" />
-      </AppField>
-      <AppField label="Emoji 显示" hint="控制铃说话里的 emoji 密度；纯文字界面不受影响。">
-        <AppTabs :items="EMOJI_ITEMS" :model-value="setting.emojiMode" @update:model-value="setEmojiMode" />
       </AppField>
 
       <div class="divider" />
-      <p class="block-title">自定义外观</p>
+      <details class="custom-options">
+        <summary>自定义颜色、图片与圆角</summary>
 
       <AppField label="主色" hint="设置主色后，铃的气泡 / 危险按钮自动跟随（可单独覆盖）。">
         <div class="row">
@@ -478,8 +514,8 @@ onMounted(async () => {
         </div>
         <input ref="userAvatarFileInput" class="hidden-file" type="file" accept="image/*" @change="onUserAvatarFile" />
       </AppField>
-      <AppField :label="`圆角：${setting.uiRadius ?? 12}px`">
-        <input v-model.number="setting.uiRadius" class="range" type="range" min="0" max="24" />
+      <AppField :label="`圆角：${uiRadius ?? 12}px`">
+        <input v-model.number="uiRadius" class="range" type="range" min="0" max="24" />
       </AppField>
       <AppField label="你的气泡颜色">
         <div class="row">
@@ -496,19 +532,20 @@ onMounted(async () => {
       <div class="row">
         <AppButton variant="primary" @click="saveUiCustom">应用自定义外观</AppButton>
       </div>
+      </details>
 
       <div class="divider" />
       <p class="block-title">主题组合</p>
       <AppField label="保存当前这套风格" hint="保存后一键切换你的专属风格，无需复制粘贴。">
         <div class="row">
           <AppInput v-model="presetName" placeholder="给这套风格起个名字" />
-          <AppButton variant="primary" @click="savePreset">保存组合</AppButton>
+          <AppButton variant="primary" :disabled="appearanceDirty" @click="savePreset">保存组合</AppButton>
         </div>
       </AppField>
       <div v-if="setting.uiThemes && setting.uiThemes.length" class="presets">
         <div v-for="t in setting.uiThemes" :key="t.name" class="preset">
           <span class="grow ellipsis">{{ t.name }}</span>
-          <AppButton size="sm" @click="setting.switchThemePreset(t.name)">切换</AppButton>
+          <AppButton size="sm" :disabled="appearanceDirty" @click="switchPreset(t.name)">切换</AppButton>
           <AppButton size="sm" @click="setting.deleteThemePreset(t.name)">删除</AppButton>
         </div>
       </div>
@@ -517,6 +554,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.custom-options > summary {
+  cursor: pointer;
+  color: var(--ui-text);
+  padding: var(--ui-sp-2) 0;
+}
 .page {
   display: flex;
   flex-direction: column;

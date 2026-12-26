@@ -9,12 +9,11 @@ import AppField from '../ui/AppField.vue'
 import AppInput from '../ui/AppInput.vue'
 import AppSwitch from '../ui/AppSwitch.vue'
 import TheIcon from '../TheIcon.vue'
-import LocalAiSettings from './LocalAiSettings.vue'
-import VaultSettings from './VaultSettings.vue'
 import { useSettingStore } from '../../stores/settingStore'
 import { toastErr, toastOk } from '../../utils/toast'
-import { networkDiagnostic, testApiConnection } from '../../utils/tauri'
+import { testApiConnection } from '../../utils/tauri'
 import { ensureSettingsLoaded } from './shared'
+import { registerSettingsDraft } from './drafts'
 
 const setting = useSettingStore()
 
@@ -32,17 +31,20 @@ interface ModelDraft {
 }
 const modelSlots = ref<ModelDraft[]>([])
 const savingModels = ref(false)
+const modelBaseline = ref('')
+const modelReady = ref(false)
+function modelSnapshot() {
+  return JSON.stringify({
+    mode: modelMode.value, url: apiBaseUrl.value, router: aiRouter.value,
+    slots: modelSlots.value.map(({ id, name, base_url, roles, enabled }) => ({ id, name, base_url, roles, enabled })),
+  })
+}
+const modelDirty = computed(() => modelReady.value && (modelSnapshot() !== modelBaseline.value ||
+  modelSlots.value.some(slot => !!slot.keyInput) || !!apiKeyInput.value))
+
 const aiRouter = ref(false)
 const apiKeyInput = ref('')
-const depth = ref(2)
 
-// 思考档位人话标签（P1：深度 1-4 → 快速/平衡/深入/认真思考）
-const DEPTH_LABEL: Record<number, string> = {
-  1: '快速',
-  2: '平衡',
-  3: '深入',
-  4: '认真思考',
-}
 const ROLE_OPTIONS = [
   { id: 'main', label: '主力' },
   { id: 'cheap', label: '便宜' },
@@ -152,12 +154,12 @@ async function saveModel(): Promise<boolean> {
         enabled: slot.enabled,
       })),
       ai_router: aiRouter.value,
-      depth: depth.value,
     })
     modelSlots.value.forEach((slot, index) => {
       slot.id = setting.models[index].id
       slot.has_api_key = setting.models[index].has_api_key
     })
+    modelBaseline.value = modelSnapshot()
     toastOk('模型设置已保存')
     return true
   } catch {
@@ -193,40 +195,6 @@ async function saveApiKey() {
   }
 }
 
-// ==================== 网络与代理 ====================
-const proxyEnabled = ref(false)
-const proxyUrl = ref('')
-const networkMsg = ref('')
-const savingNetwork = ref(false)
-const diagnosingNetwork = ref(false)
-
-async function saveNetwork(): Promise<boolean> {
-  savingNetwork.value = true
-  try {
-    await setting.update({ proxy_enabled: proxyEnabled.value, proxy_url: proxyUrl.value.trim() || null })
-    networkMsg.value = '网络设置已保存'
-    return true
-  } catch {
-    networkMsg.value = '网络设置保存失败，请重试'
-    return false
-  } finally {
-    savingNetwork.value = false
-  }
-}
-
-async function diagnoseNetwork() {
-  diagnosingNetwork.value = true
-  try {
-    if (!(await saveNetwork())) return
-    networkMsg.value = '正在诊断网络…'
-    networkMsg.value = await networkDiagnostic()
-  } catch {
-    networkMsg.value = '网络诊断失败，请检查网络设置后重试'
-  } finally {
-    diagnosingNetwork.value = false
-  }
-}
-
 // ==================== 测试连接 ====================
 const testMsg = ref('')
 const testing = ref(false)
@@ -243,13 +211,6 @@ async function testConnection() {
   testing.value = true
   testMsg.value = '正在测试连接…'
   try {
-    const networkChanged =
-      proxyEnabled.value !== (setting.proxyEnabled ?? false) ||
-      (proxyUrl.value.trim() || null) !== (setting.proxyUrl ?? null)
-    if (networkChanged && !(await saveNetwork())) {
-      testMsg.value = '网络设置保存失败，请重试'
-      return
-    }
     const keyInput = main?.keyInput.trim() || (main?.has_api_key ? '' : apiKeyInput.value.trim())
     const res = await testApiConnection(baseUrl, keyInput, main?.id || undefined)
     testMsg.value = res.message
@@ -265,8 +226,6 @@ async function testConnection() {
 function syncFromStore() {
   modelMode.value = setting.modelMode
   apiBaseUrl.value = setting.apiBaseUrl ?? ''
-  proxyEnabled.value = setting.proxyEnabled ?? false
-  proxyUrl.value = setting.proxyUrl ?? ''
   modelSlots.value = setting.models.map((slot) => ({
     id: slot.id,
     name: slot.name,
@@ -277,12 +236,31 @@ function syncFromStore() {
     keyInput: '',
   }))
   aiRouter.value = setting.aiRouter
-  depth.value = setting.depth
+  modelBaseline.value = modelSnapshot()
 }
+
+registerSettingsDraft('模型', {
+  dirty: modelDirty,
+  async save() {
+    if (!(await saveModel())) return false
+    for (let i = 0; i < modelSlots.value.length; i++) {
+      if (modelSlots.value[i].keyInput) {
+        await saveSlotKey(i)
+        if (modelSlots.value[i].keyInput) return false
+      }
+    }
+    if (apiKeyInput.value) {
+      await saveApiKey()
+      if (apiKeyInput.value) return false
+    }
+    return true
+  },
+})
 
 onMounted(async () => {
   await ensureSettingsLoaded()
   syncFromStore()
+  modelReady.value = true
 })
 </script>
 
@@ -332,33 +310,6 @@ onMounted(async () => {
         OpenAI 兼容：支持任意 OpenAI 兼容服务（中转站 / Qwen / 混元等）。在下方「运行模式」填 API 地址即可；DeepSeek
         卡片已填好官方示例，无需联网的海外 OpenAI 官方（需翻墙 + 付费 key）不做默认推荐。
       </p>
-    </AppCard>
-
-    <!-- 网络 -->
-    <AppCard title="网络">
-      <fieldset class="flat" :disabled="savingNetwork || diagnosingNetwork || testing">
-        <AppSwitch
-          v-model="proxyEnabled"
-          label="使用代理"
-          hint="默认关闭：国内 API 直连；要用国外 API 时才需要开。"
-        />
-        <AppField
-          label="代理地址"
-          hint="Clash / FlClash 之类的本地代理一般就是 http://127.0.0.1:7890。默认直连，完全忽略系统代理。"
-        >
-          <AppInput
-            v-model="proxyUrl"
-            :disabled="!proxyEnabled"
-            placeholder="http://127.0.0.1:7890"
-            autocomplete="off"
-          />
-        </AppField>
-        <div class="row">
-          <AppButton variant="primary" :disabled="savingNetwork" @click="saveNetwork">保存网络设置</AppButton>
-          <AppButton :disabled="diagnosingNetwork" @click="diagnoseNetwork">网络诊断</AppButton>
-        </div>
-      </fieldset>
-      <p v-if="networkMsg" class="note">{{ networkMsg }}</p>
     </AppCard>
 
     <!-- 运行模式（高级参数） -->
@@ -467,25 +418,11 @@ onMounted(async () => {
         <p v-if="testMsg" class="note">{{ testMsg }}</p>
       </template>
 
-      <template v-if="modelMode !== 'script'">
-        <AppField label="回复速度" hint="只影响铃思考的深入程度，不改模型本身。">
-          <input v-model.number="depth" class="range" type="range" min="1" max="4" step="1" />
-          <div class="depth-labels">
-            <span>快速</span><span>平衡</span><span>深入</span><span>认真思考</span>
-          </div>
-          <p class="status-line">当前：{{ DEPTH_LABEL[depth] || depth }}</p>
-        </AppField>
-        <div class="row">
-          <AppButton variant="primary" :disabled="savingModels" @click="saveModel">保存模型设置</AppButton>
-        </div>
-      </template>
+      <div class="row">
+        <AppButton variant="primary" :disabled="savingModels || !modelDirty" @click="saveModel">保存模型设置</AppButton>
+      </div>
     </AppCard>
 
-    <!-- 一键本地部署 AI + 离线语义检索模型 -->
-    <LocalAiSettings />
-
-    <!-- 主密码与加密 -->
-    <VaultSettings />
   </div>
 </template>
 

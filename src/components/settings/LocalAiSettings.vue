@@ -22,6 +22,8 @@ import {
 } from '../../utils/tauri'
 import { ensureSettingsLoaded } from './shared'
 
+const props = withDefaults(defineProps<{ section?: 'chat' | 'memory' }>(), { section: 'chat' })
+
 // ==================== Ollama（一键本地部署） ====================
 const ollama = ref<{ installed: boolean; models: string[] }>({ installed: false, models: [] })
 const ollamaChecked = ref(false)
@@ -143,13 +145,13 @@ async function doInstallVectorModel(path: string) {
 
 onMounted(async () => {
   await ensureSettingsLoaded()
-  await detectLocalAI()
-  await checkVectorModel()
+  if (props.section === 'chat') await detectLocalAI()
+  else await checkVectorModel()
 })
 </script>
 
 <template>
-  <AppCard title="一键本地部署 AI（Ollama）">
+  <AppCard v-if="props.section === 'chat'" title="一键本地部署 AI（Ollama）">
     <div class="status-line">
       <AppStatusDot
         :state="!ollamaChecked ? 'idle' : ollama.installed ? 'ok' : 'err'"
@@ -191,7 +193,7 @@ onMounted(async () => {
     </template>
   </AppCard>
 
-  <AppCard title="离线语义检索模型（bge）" hint="约 91MB">
+  <AppCard v-if="props.section === 'memory'" title="离线语义检索模型（bge）" hint="约 91MB">
     <p class="muted">
       离线模式下让「铃」更聪明地选回复（语义匹配，比关键词更懂你）。模型约 91MB，完整版内置；轻量版可一键检索安装。
     </p>

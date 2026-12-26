@@ -15,7 +15,7 @@ import { toastErr, toastOk } from '../utils/toast'
 import { useSyncStore } from '../stores/syncStore'
 import { useMemoryStore } from '../stores/memoryStore'
 import { useSettingStore } from '../stores/settingStore'
-import { setSyncPassword } from '../utils/tauri'
+const emit = defineEmits<{ 'open-security': [] }>()
 
 const sync = useSyncStore()
 const memory = useMemoryStore()
@@ -28,8 +28,6 @@ const selectedDevice = ref('')
 const selectedSet = ref('default')
 const manualIpInput = ref('')
 const manualPortInput = ref(54546)
-const updateResult = ref('')
-const pwd = ref('')
 
 const MODE_TABS: { id: string; label: string }[] = [
   { id: 'auto', label: '自动发现' },
@@ -53,7 +51,7 @@ const netText = computed(() =>
   sync.networkStatus === 'online'
     ? '网络在线'
     : sync.networkStatus === 'offline'
-      ? '网络已断开（已切换到脚本模式）'
+      ? '网络已断开'
       : '网络状态未知',
 )
 const passwordState = computed<StatusState>(() =>
@@ -63,7 +61,7 @@ const passwordText = computed(() =>
   setting.hasMasterPassword
     ? setting.unlocked
       ? '已设置并已解锁，可以直接同步'
-      : '已设置但未解锁，请先在「模型」页解锁'
+      : '已设置但未解锁，请在「权限与安全」中解锁'
     : '未设置，同步前需要先设置主密码',
 )
 
@@ -123,30 +121,6 @@ async function startSync() {
       return
     }
     await sync.doSync(selectedDevice.value, selectedSet.value)
-  }
-}
-
-async function doCheckUpdate() {
-  updateResult.value = '检查中…'
-  const res = await sync.checkUpdateNow(true)
-  if (res?.has_update && res.version_info) {
-    const v = res.version_info
-    updateResult.value = `发现新版本 ${v.latest_version}（当前 ${v.current_version}）`
-    if (v.release_notes) updateResult.value += `\n更新内容：${v.release_notes.slice(0, 200)}`
-    updateResult.value += `\n下载：${v.release_url}`
-  } else if (res) {
-    updateResult.value = '当前已是最新版本'
-  }
-}
-
-async function doSetPassword() {
-  if (!pwd.value) return
-  try {
-    await setSyncPassword(pwd.value)
-    pwd.value = ''
-    toastOk('同步主密码已设置（与配置加密共用同一密钥体系）')
-  } catch (e) {
-    toastErr(`设置失败：${e}`)
   }
 }
 
@@ -285,32 +259,19 @@ async function doSetPolicy(policy: 'newest' | 'local' | 'remote') {
     </AppCard>
 
     <!-- 加密与冲突策略 -->
-    <AppCard title="同步加密" hint="与配置主密码共用密钥体系">
+    <AppCard title="同步加密与冲突策略" hint="与配置主密码共用密钥体系">
       <p class="status-line">
         <span class="label">主密码状态</span>
         <AppStatusDot :state="passwordState" />
         <span class="status-text">{{ passwordText }}</span>
       </p>
-      <div class="row">
-        <div class="grow">
-          <AppInput v-model="pwd" type="password" placeholder="设置/修改同步主密码" />
-        </div>
-        <AppButton variant="primary" @click="doSetPassword">设置</AppButton>
-      </div>
+      <AppButton @click="emit('open-security')">前往权限与安全</AppButton>
 
       <AppField label="冲突解决策略" hint="同一记忆在两台设备都改过时，按这个策略决定保留哪一份">
         <AppTabs :items="POLICY_TABS" :model-value="sync.conflictPolicy" @update:model-value="onPolicyTab" />
       </AppField>
     </AppCard>
 
-    <!-- 更新检查 -->
-    <AppCard title="版本更新检查" hint="启动时自动检查，之后每 24 小时一次">
-      <div class="row">
-        <AppButton @click="doCheckUpdate">检查更新</AppButton>
-        <span class="hint inline">GitHub 不可达时静默降级，不影响使用。</span>
-      </div>
-      <pre v-if="updateResult" class="update-result">{{ updateResult }}</pre>
-    </AppCard>
   </div>
 </template>
 

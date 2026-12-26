@@ -53,6 +53,10 @@ const showOverview = ref(false)
 /** 标签条上的「+」菜单 */
 const showAddMenu = ref(false)
 const showSettings = ref(false)
+const settingsView = ref<InstanceType<typeof SettingView> | null>(null)
+async function closeSettings() {
+  if (await settingsView.value?.requestClose()) showSettings.value = false
+}
 
 const activePanel = computed(() => (activeTab.value ? PANELS[activeTab.value] : null))
 const availablePanels = computed(() => (Object.keys(PANELS) as PanelKey[]).filter((k) => !openTabs.value.includes(k)))
@@ -412,12 +416,12 @@ function openSettings() {
     <div v-if="dropActive" class="drop-layer" />
 
     <!-- 设置页 -->
-    <div v-if="showSettings" class="settings-overlay" @click.self="showSettings = false">
+    <div v-if="showSettings" class="settings-overlay" @click.self="closeSettings">
       <div class="settings-panel">
-        <button class="settings-close" title="关闭" @click="showSettings = false">
+        <button class="settings-close" title="关闭" @click="closeSettings">
           <TheIcon name="close" :size="14" />
         </button>
-        <SettingView />
+        <SettingView ref="settingsView" />
       </div>
     </div>
   </div>

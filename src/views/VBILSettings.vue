@@ -3,6 +3,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import AppCard from '../components/ui/AppCard.vue'
+import AppButton from '../components/ui/AppButton.vue'
+import AppInput from '../components/ui/AppInput.vue'
+import AppSwitch from '../components/ui/AppSwitch.vue'
+import AppTabs from '../components/ui/AppTabs.vue'
+import AppField from '../components/ui/AppField.vue'
 
 interface OnlineClient {
   id: string
@@ -56,10 +62,10 @@ async function refresh() {
   loading.value = false
 }
 
-async function toggleEnabled() {
+async function setEnabled(enabled: boolean) {
   try {
-    await invoke('set_vbil_enabled', { enabled: !status.value.enabled })
-    status.value.enabled = !status.value.enabled
+    await invoke('set_vbil_enabled', { enabled })
+    status.value.enabled = enabled
     msg.value = status.value.enabled ? '已开启虚拟形象互联' : '已关闭虚拟形象互联'
     setTimeout(() => (msg.value = ''), 3000)
   } catch (e) {
@@ -67,8 +73,12 @@ async function toggleEnabled() {
   }
 }
 
-async function onModeChange(e: Event) {
-  const mode = (e.target as HTMLSelectElement).value
+const modeItems = [
+  { id: 'off', label: '关闭' },
+  { id: 'rule_only', label: '固定回复' },
+  { id: 'ai', label: 'AI 对话' },
+]
+async function onModeChange(mode: string) {
   try {
     await invoke('set_vbil_mode', { mode })
     status.value.mode = mode
@@ -120,262 +130,71 @@ onMounted(refresh)
 
 <template>
   <div class="vbil-settings">
-    <div class="section-title">虚拟形象互联（VBIL）</div>
-
-    <div class="row">
-      <label class="switch-wrap">
-        <span class="label">总开关</span>
-        <input type="checkbox" class="switch" :checked="status.enabled" @change="toggleEnabled" />
-      </label>
-
-      <label class="mode-wrap">
-        <span class="label">响应模式</span>
-        <select :value="status.mode" @change="onModeChange">
-          <option value="off">关闭（off）</option>
-          <option value="rule_only">固定回复（rule_only）</option>
-          <option value="ai">AI 对话（ai）</option>
-        </select>
-      </label>
-
-      <label class="port-wrap">
-        <span class="label">端口</span>
-        <code class="port">{{ status.port }}</code>
-        <button class="op-btn" title="刷新" @click="refresh">刷新</button>
-      </label>
-    </div>
-
-    <div v-if="msg" class="notice">{{ msg }}</div>
-
-    <!-- 扫描形象 -->
-    <div class="block">
-      <div class="block-title">发现形象</div>
+    <AppCard title="虚拟形象互联（VBIL）">
+      <AppSwitch :model-value="status.enabled" label="启用互联" @update:model-value="setEnabled" />
+      <AppField label="响应模式">
+        <AppTabs :items="modeItems" :model-value="status.mode" @update:model-value="onModeChange" />
+      </AppField>
       <div class="actions">
-        <button class="btn primary" :disabled="scanning" @click="doScan">
-          {{ scanning ? '扫描中…' : '扫描窗口' }}
-        </button>
+        <span>端口　{{ status.port }}</span>
+        <AppButton size="sm" :disabled="loading" @click="refresh">刷新</AppButton>
       </div>
-      <table v-if="suspected.length" class="table">
-        <thead>
-          <tr>
-            <th>标题</th>
-            <th>进程</th>
-            <th>类名</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="a in suspected" :key="a.hwnd">
-            <td>{{ a.title || '（无标题）' }}</td>
-            <td><code class="code">{{ a.process }}</code></td>
-            <td class="class-cell">{{ a.class }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">点「扫描窗口」寻找本机正在运行的虚拟形象</div>
-    </div>
-
-    <!-- 在线客户端 -->
-    <div class="block">
-      <div class="block-title">在线客户端</div>
-      <table v-if="clients.length" class="table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>名称</th>
-            <th>能力</th>
-            <th>连接时间</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in clients" :key="c.id">
-            <td><code class="code">{{ c.id }}</code></td>
-            <td>{{ c.name || '—' }}</td>
-            <td class="caps">{{ c.capabilities.join('、') || '—' }}</td>
-            <td>{{ c.connected_at }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty">暂无客户端连接</div>
-    </div>
-
-    <!-- 白名单 -->
-    <div class="block">
-      <div class="block-title">白名单（留空 = 允许全部）</div>
-      <div class="whitelist-add">
-        <input v-model="newWhitelistId" placeholder="客户端 ID" @keyup.enter="addWhitelist" />
-        <button class="btn primary" @click="addWhitelist">添加</button>
+      <p v-if="msg" class="message" role="status">{{ msg }}</p>
+    </AppCard>
+    <AppCard title="发现形象">
+      <AppButton :disabled="scanning" @click="doScan">{{ scanning ? '扫描中…' : '扫描窗口' }}</AppButton>
+      <div v-if="suspected.length" class="table-wrap">
+        <table>
+          <thead><tr><th>标题</th><th>进程</th><th>类名</th></tr></thead>
+          <tbody>
+            <tr v-for="a in suspected" :key="a.hwnd">
+              <td>{{ a.title || '（无标题）' }}</td><td><code>{{ a.process }}</code></td><td>{{ a.class }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <div v-if="status.whitelist.length" class="whitelist-tags">
+      <p v-else class="hint">扫描本机正在运行的虚拟形象窗口。</p>
+    </AppCard>
+    <AppCard title="在线客户端">
+      <div v-if="clients.length" class="table-wrap">
+        <table>
+          <thead><tr><th>编号</th><th>名称</th><th>能力</th><th>连接时间</th></tr></thead>
+          <tbody>
+            <tr v-for="c in clients" :key="c.id">
+              <td><code>{{ c.id }}</code></td><td>{{ c.name || '—' }}</td>
+              <td>{{ c.capabilities.join('、') || '—' }}</td><td>{{ c.connected_at }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="hint">暂无客户端连接</p>
+    </AppCard>
+    <AppCard title="白名单" hint="留空时允许所有客户端连接">
+      <AppField label="客户端编号">
+        <div class="actions">
+          <AppInput v-model="newWhitelistId" placeholder="输入客户端编号" @keyup.enter="addWhitelist" />
+          <AppButton @click="addWhitelist">添加</AppButton>
+        </div>
+      </AppField>
+      <div v-if="status.whitelist.length" class="tags">
         <span v-for="id in status.whitelist" :key="id" class="tag">
-          {{ id }}
-          <button class="tag-x" title="删除" @click="removeWhitelist(id)">×</button>
+          {{ id }} <AppButton size="sm" variant="text" :aria-label="'移除 ' + id" @click="removeWhitelist(id)">移除</AppButton>
         </span>
       </div>
-      <div v-else class="empty">未设置白名单，所有客户端均可接入</div>
-    </div>
+      <p v-else class="hint">尚未设置白名单</p>
+    </AppCard>
   </div>
 </template>
 
 <style scoped>
-.vbil-settings {
-  color: var(--ui-text);
-}
-.section-title {
-  font-weight: 600;
-  font-size: var(--fs-15);
-  margin-bottom: 14px;
-}
-.row {
-  display: flex;
-  align-items: center;
-  gap: 28px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-.switch-wrap,
-.mode-wrap,
-.port-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.label {
-  font-size: var(--fs-13);
-  color: var(--ui-text-2);
-}
-.switch {
-  width: 40px;
-  height: 20px;
-  accent-color: var(--ui-accent);
-}
-select,
-input {
-  padding: 5px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--input-bg);
-  color: var(--text-main);
-}
-.port {
-  background: var(--ui-hover);
-  padding: 3px 8px;
-  border-radius: 6px;
-  font-size: var(--fs-12);
-}
-.notice {
-  margin-bottom: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ui-warn) 15%, transparent);
-  color: var(--warning);
-  font-size: var(--fs-12);
-}
-.block {
-  margin-top: 18px;
-}
-.block-title {
-  font-weight: 600;
-  font-size: var(--fs-13);
-  margin-bottom: 10px;
-  color: var(--text-main);
-}
-.actions {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.btn {
-  padding: 6px 14px;
-  border-radius: 8px;
-  border: none;
-  cursor: pointer;
-  font-size: var(--fs-13);
-}
-.btn.primary {
-  background: var(--ui-accent);
-  color: var(--text-user);
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.op-btn {
-  background: none;
-  border: none;
-  cursor: pointer;
-  color: var(--ui-accent);
-  font-size: var(--fs-12);
-}
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-12);
-}
-.table th {
-  text-align: left;
-  padding: 6px 8px;
-  color: var(--ui-text-2);
-  border-bottom: 1px solid var(--border);
-  font-weight: 500;
-}
-.table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--ui-border));
-  vertical-align: middle;
-}
-.code {
-  background: var(--ui-hover);
-  padding: 2px 6px;
-  border-radius: 5px;
-  font-size: var(--fs-11);
-  word-break: break-all;
-}
-.class-cell {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.caps {
-  color: var(--ui-text-2);
-}
-.whitelist-add {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.whitelist-add input {
-  flex: 1;
-  max-width: 320px;
-}
-.whitelist-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 12px;
-  background: var(--ui-hover);
-  font-size: var(--fs-12);
-}
-.tag-x {
-  background: none;
-  border: none;
-  cursor: pointer;
-  color: var(--ui-text-2);
-  font-size: var(--fs-14);
-  padding: 0;
-}
-.tag-x:hover {
-  color: var(--danger);
-}
-.empty {
-  text-align: center;
-  color: var(--ui-text-2);
-  font-size: var(--fs-12);
-  padding: 12px 0;
-}
+.vbil-settings { display: flex; flex-direction: column; gap: var(--ui-sp-3); min-width: 0; }
+.actions, .tags, .tag { display: flex; align-items: center; gap: var(--ui-sp-2); flex-wrap: wrap; }
+.actions > :first-child { min-width: 0; }
+.table-wrap { overflow-x: auto; margin-top: var(--ui-sp-2); }
+table { width: 100%; border-collapse: collapse; font-size: var(--ui-fs-13); color: var(--ui-text); }
+th, td { text-align: left; padding: var(--ui-sp-2); border-bottom: 1px solid var(--ui-border); }
+th, .hint { color: var(--ui-text-2); }
+.hint, .message { font-size: var(--ui-fs-12); line-height: var(--ui-line); overflow-wrap: anywhere; }
+.message, .tag { background: var(--ui-hover); padding: var(--ui-sp-2); border-radius: var(--ui-r-sm); color: var(--ui-text); }
+.tag { padding: var(--ui-sp-1) var(--ui-sp-2); }
 </style>

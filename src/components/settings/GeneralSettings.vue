@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from 'vue'
 import AppButton from '../ui/AppButton.vue'
+import NetworkSettings from './NetworkSettings.vue'
 import AppCard from '../ui/AppCard.vue'
 import AppField from '../ui/AppField.vue'
 import AppInput from '../ui/AppInput.vue'
@@ -29,6 +30,9 @@ import {
   importConfigFromFile,
 } from './shared'
 
+const props = withDefaults(defineProps<{
+  section?: 'general' | 'security' | 'memory' | 'model' | 'tools'
+}>(), { section: 'general' })
 const setting = useSettingStore()
 const milestone = useMilestoneStore()
 const toolbox = inject(SETTINGS_TOOLBOX, null)
@@ -223,19 +227,19 @@ onMounted(async () => {
   hotkey.value = setting.hotkey
   autostart.value = setting.autostart
   // P3：确保陪伴记录已加载（防 App.vue 未加载完成）
-  if (!milestone.loaded) await milestone.load().catch(() => {})
-  try {
+  if (props.section === 'memory' && !milestone.loaded) await milestone.load().catch(() => {})
+  if (props.section === 'general') try {
     const res = await getAutostart()
     autostart.value = res.enabled
   } catch {
     /* 忽略 */
   }
-  try {
+  if (props.section === 'security') try {
     adminState.value = await isAdmin()
   } catch {
     adminState.value = false
   }
-  try {
+  if (props.section === 'model') try {
     ollamaModels.value = (await detectOllama()).models
   } catch {
     ollamaModels.value = []
@@ -245,8 +249,9 @@ onMounted(async () => {
 
 <template>
   <div class="page">
+    <NetworkSettings v-if="props.section === 'general'" />
     <!-- 与铃的日记 -->
-    <AppCard title="与铃的日记">
+    <AppCard v-if="props.section === 'memory'" title="与铃的日记">
       <template v-if="milestone.days > 0">
         <p class="days">
           <span class="days-num">{{ milestone.days }}</span>
@@ -282,7 +287,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 铃的能力 -->
-    <AppCard title="铃的能力">
+    <AppCard v-if="props.section === 'model'" title="铃的能力">
       <p class="cap-head">
         <span class="cap-mode">{{ abilityMatrix.modeLabel }}</span>
         <span class="cap-model">{{ abilityMatrix.modelName }}</span>
@@ -300,7 +305,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 管理员权限 -->
-    <AppCard title="管理员权限">
+    <AppCard v-if="props.section === 'security'" title="管理员权限">
       <div class="status-line">
         <span>当前状态</span>
         <AppStatusDot
@@ -330,7 +335,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- Agent 权限 -->
-    <AppCard title="Agent 权限" hint="会改动系统或文件，请确认信任后再开">
+    <AppCard v-if="props.section === 'security'" title="Agent 权限" hint="会改动系统或文件，请确认信任后再开">
       <p class="muted">
         长期目标的自动推进默认关闭，在「目标」面板逐个开启。仅在应用进程运行时按间隔推进，退出应用即停止。每次约消耗 1 次
         API 调用（工具、规划与自检可能增加调用），按当前配置模型计费；推进次数和超时上限始终生效。
@@ -380,7 +385,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 长期记忆 -->
-    <AppCard title="长期记忆">
+    <AppCard v-if="props.section === 'memory'" title="长期记忆">
       <AppField
         label="每次注入条数"
         hint="铃会按「跟你这句话的相关性」，从过往记忆里挑出最相关的几条一起送进对话。条数越多越不容易忘事，但也更费 token；设为 0 则完全不注入长期记忆（当前会话的聊天记录不受影响，照旧连续）。"
@@ -403,7 +408,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 开机自启动 -->
-    <AppCard title="开机自启动">
+    <AppCard v-if="props.section === 'general'" title="开机自启动">
       <AppSwitch
         :model-value="autostart"
         :label="autostart ? '已开启' : '已关闭'"
@@ -412,7 +417,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 全局快捷键 -->
-    <AppCard title="全局快捷键">
+    <AppCard v-if="props.section === 'general'" title="全局快捷键">
       <AppField label="唤起快捷键" hint="格式如 Ctrl+Alt+L，点「应用」后立即生效并保存。">
         <div class="row">
           <AppInput v-model="hotkey" placeholder="Ctrl+Alt+L" />
@@ -422,7 +427,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 数据路径 -->
-    <AppCard title="数据路径">
+    <AppCard v-if="props.section === 'general'" title="数据路径">
       <AppField :hint="`当前：${setting.dataPath || '（未设置，默认文档/铃记忆体）'}`">
         <div class="row">
           <AppInput v-model="setting.dataPath" placeholder="记忆存储路径" />
@@ -432,7 +437,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 配置备份 -->
-    <AppCard title="配置备份">
+    <AppCard v-if="props.section === 'general'" title="配置备份">
       <div class="row">
         <AppButton @click="exportConfigFile">导出配置 JSON</AppButton>
       </div>
@@ -445,7 +450,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 重置 -->
-    <AppCard title="重置">
+    <AppCard v-if="props.section === 'general'" title="重置">
       <div class="row">
         <AppButton @click="doReset">恢复默认设置</AppButton>
       </div>
@@ -453,7 +458,7 @@ onMounted(async () => {
     </AppCard>
 
     <!-- 工具箱入口 -->
-    <AppCard title="工具箱">
+    <AppCard v-if="props.section === 'tools'" title="工具箱">
       <div class="row">
         <AppButton variant="primary" @click="toolbox && toolbox.toggle()">
           {{ toolbox && toolbox.open.value ? '收起工具箱' : '打开工具箱' }}

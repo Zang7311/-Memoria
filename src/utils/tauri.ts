@@ -672,8 +672,8 @@ export function getNetworkStatus(): Promise<GetNetworkStatusResponse> {
   return invoke('get_network_status')
 }
 
-export function networkDiagnostic(): Promise<string> {
-  return invoke('network_diagnostic')
+export function networkDiagnostic(proxyEnabled?: boolean, proxyUrl?: string | null): Promise<string> {
+  return invoke('network_diagnostic', { proxyEnabled, proxyUrl })
 }
 
 /** 监听同步进度事件 */

@@ -162,7 +162,7 @@ export const useSyncStore = defineStore('sync', () => {
         await onNetworkStatusChanged((e) => {
           networkStatus.value = e.status
           if (e.status === 'offline') {
-            message.value = '网络已断开，切换到脚本模式'
+            message.value = '网络已断开'
           } else if (e.status === 'online') {
             message.value = '网络已恢复'
           }

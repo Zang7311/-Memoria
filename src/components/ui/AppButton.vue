@@ -2,7 +2,7 @@
 <script setup lang="ts">
 withDefaults(
   defineProps<{
-    variant?: 'primary' | 'ghost' | 'text'
+    variant?: 'primary' | 'ghost' | 'text' | 'danger'
     size?: 'sm' | 'md'
     disabled?: boolean
     type?: 'button' | 'submit'
@@ -82,6 +82,14 @@ withDefaults(
   color: var(--ui-text);
 }
 
+.is-danger {
+  border-color: var(--ui-err);
+  background: var(--ui-raised);
+  color: var(--ui-err);
+}
+.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-err) 12%, var(--ui-raised));
+}
 .app-btn:active:not(:disabled) {
   transform: translateY(0.5px);
 }
