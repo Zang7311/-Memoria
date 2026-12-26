@@ -87,6 +87,7 @@ onMounted(() => {
 
 // 处理 Enter 键：Shift+Enter 换行，Enter 发送
 function onKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     handleSend()
@@ -101,8 +102,8 @@ async function handleSend() {
     await sendAgent(content)
   } else {
     const sent = await send(content, setting.depth, attachments.value.slice())
-    if (sent === false && attachments.value.length) {
-      attachmentError.value = '附件发送失败，请检查文件和模型配置后重试'
+    if (sent === false) {
+      if (attachments.value.length) attachmentError.value = '附件发送失败，请检查文件和模型配置后重试'
       return
     }
   }

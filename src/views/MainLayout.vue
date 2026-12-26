@@ -285,7 +285,8 @@ function openSettings() {
           :key="s.id"
           class="stab"
           :class="{ on: s.id === chat.activeSessionId }"
-          :title="s.title"
+          :title="chat.isLoading ? '回复完成后可切换会话' : s.title"
+          :disabled="chat.isLoading"
           @click="chat.switchSession(s.id)"
         >
           <span class="stab-title">{{ s.title }}</span>
@@ -293,7 +294,7 @@ function openSettings() {
             <TheIcon name="close" :size="10" />
           </span>
         </button>
-        <button class="stab-new" title="新建会话" @click="chat.createSession()">
+        <button class="stab-new" :title="chat.isLoading ? '回复完成后可新建会话' : '新建会话'" :disabled="chat.isLoading" @click="chat.createSession()">
           <TheIcon name="add" :size="14" />
         </button>
       </div>

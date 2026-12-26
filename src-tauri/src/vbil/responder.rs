@@ -77,7 +77,7 @@ async fn handle_event(app: &AppHandle, ev: IncomingEvent) {
                 let _ = send_action(&ev.from, "show_text", json!({ "content": text })).await;
             }
         }
-        "ai" => match generate_reply(app, &ev).await {
+        "ai" => match crate::stream::sender::without_chat_events(generate_reply(app, &ev)).await {
             Ok(reply) => {
                 log::info!("[vbil] ai 响应：{}", reply);
                 let _ = send_action(&ev.from, "show_text", json!({ "content": reply })).await;
