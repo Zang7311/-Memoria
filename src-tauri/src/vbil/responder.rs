@@ -103,28 +103,32 @@ async fn generate_reply(app: &AppHandle, ev: &IncomingEvent) -> Result<String, S
         .map(|s| s.to_string())
         .unwrap_or_else(|| ev.event.clone());
 
-    let cfg = crate::config::store::get_config();
-    let base = cfg.api_base_url.clone().unwrap_or_default();
-    let key = decrypt_api_key(&cfg)?;
+    let mut cfg = crate::config::store::get_config();
+    cfg.model_mode = crate::network::monitor::effective_model_mode(&cfg).to_string();
     let self_name = cfg.self_name.clone().unwrap_or_else(|| "铃".to_string());
     let user_name = cfg.user_name.clone().unwrap_or_else(|| "主人".to_string());
     let persona = cfg.persona.clone();
 
     match cfg.model_mode.as_str() {
-        "api" => engine::api::run_api(
-            app,
-            &input,
-            &[],
-            &base,
-            &key,
-            &cfg.api_model,
-            cfg.depth,
-            &persona,
-            &self_name,
-            &user_name,
-        )
-        .await
-        .map_err(|e| e.to_string()),
+        "api" => {
+            let slot = engine::model_router::main_slot(&cfg);
+            let (base, key) = engine::api::slot_api_credentials(&cfg, slot).map_err(|e| e.to_string())?;
+            let model = slot.map(|s| s.name.as_str()).unwrap_or(&cfg.api_model);
+            engine::api::run_api(
+                app,
+                &input,
+                &[],
+                &base,
+                key.as_deref().unwrap_or_default(),
+                model,
+                cfg.depth,
+                &persona,
+                &self_name,
+                &user_name,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        },
         "local" => engine::local::run_local(app, &input, &[], cfg.depth)
             .await
             .map_err(|e| e.to_string()),
@@ -133,21 +137,4 @@ async fn generate_reply(app: &AppHandle, ev: &IncomingEvent) -> Result<String, S
             Ok(format!("{}在呢～", self_name))
         }
     }
-}
-
-/// 解密 API Key（复用 AI-7 密钥体系，逻辑同 send_message.rs）
-fn decrypt_api_key(cfg: &crate::types::AppConfig) -> Result<String, String> {
-    if let Some(enc) = &cfg.api_key_encrypted {
-        if !enc.is_empty() {
-            let key = crate::config::encryption::get_key().map_err(|e| e.to_string())?;
-            return crate::config::encryption::decrypt_with_key(&key, enc)
-                .map_err(|e| e.to_string());
-        }
-    }
-    if let Some(plain) = &cfg.api_key_plain {
-        if !plain.is_empty() {
-            return Ok(plain.clone());
-        }
-    }
-    Err("未配置 API Key".to_string())
 }

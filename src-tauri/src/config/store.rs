@@ -15,6 +15,11 @@ use serde_json::Value;
 
 /// 全局配置缓存（进程内共享）
 static CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
+/// 串行化读、修改、写入，避免并发设置互相覆盖。
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// Tauri AppHandle（用于 emit 配置变更事件）
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 
@@ -63,16 +68,39 @@ pub fn get_runtime_config() -> AppConfig {
 
 /// 保存并广播（写文件 + 更新缓存 + emit 事件）
 pub fn set_config(cfg: AppConfig) -> Result<(), AppError> {
+    let _guard = write_lock();
+    set_config_locked(cfg)
+}
+
+fn set_config_locked(cfg: AppConfig) -> Result<(), AppError> {
     save_config_file(&cfg)?;
     *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
     notify_changed();
     Ok(())
 }
 
+/// 在写入锁内修改当前配置。
+pub fn modify_config(f: impl FnOnce(&mut AppConfig) -> Result<(), AppError>) -> Result<(), AppError> {
+    let _guard = write_lock();
+    let mut cfg = get_config();
+    f(&mut cfg)?;
+    set_config_locked(cfg)
+}
+
 /// 增量更新配置（仅更新传入字段，null 表示清除该字段）
 /// - 特殊字段 "api_key"（明文）：已解锁时加密；未解锁时沿用明文存储
-/// - "api_key_encrypted"（已加密串）：未解锁时拒绝直接覆盖，需先解锁
 pub fn update(updates: &HashMap<String, Value>) -> Result<AppConfig, AppError> {
+    let _guard = write_lock();
+    // 密钥与主密码状态只能通过专用命令修改。
+    for field in [
+        "api_key_plain", "api_key_encrypted", "cheap_api_key_plain",
+        "cheap_api_key_encrypted", "has_master_password",
+        "master_password_salt", "master_password_check",
+    ] {
+        if updates.contains_key(field) {
+            return Err(AppError::ConfigSaveError("请使用专用密钥或主密码命令".into()));
+        }
+    }
     let mut cfg = get_runtime_config();
     if let Some(models) = updates.get("models") {
         cfg.models = merge_model_slots(&cfg, models)?;
@@ -125,25 +153,6 @@ pub fn update(updates: &HashMap<String, Value>) -> Result<AppConfig, AppError> {
             if k == "api_key" || k == "cheap_api_key" || k == "models" {
                 continue;
             }
-            if k == "cheap_api_key_encrypted" {
-                encryption::get_key()?;
-                if v.is_null() {
-                    map.remove(k);
-                } else {
-                    map.insert(k.clone(), v.clone());
-                }
-                continue;
-            }
-            // api_key_encrypted 直接写入需先解锁（防止用他人密钥覆盖）
-            if k == "api_key_encrypted" {
-                encryption::get_key()?;
-                if v.is_null() {
-                    map.remove(k);
-                } else {
-                    map.insert(k.clone(), v.clone());
-                }
-                continue;
-            }
             if v.is_null() {
                 map.remove(k);
             } else {
@@ -170,7 +179,7 @@ pub fn update(updates: &HashMap<String, Value>) -> Result<AppConfig, AppError> {
     }
     let new_cfg: AppConfig = serde_json::from_value(obj)
         .map_err(|e| AppError::ConfigSaveError(format!("配置更新解析失败：{e}")))?;
-    set_config(new_cfg.clone())?;
+    set_config_locked(new_cfg.clone())?;
     Ok(new_cfg)
 }
 
@@ -200,12 +209,13 @@ fn merge_model_slots(cfg: &AppConfig, value: &Value) -> Result<Vec<crate::types:
 }
 
 pub fn save_model_slot_key(slot_id: &str, plain: &str) -> Result<(), AppError> {
+    let _guard = write_lock();
     let mut cfg = get_config();
     let has_master_password = cfg.has_master_password;
     let slot = cfg.models.iter_mut().find(|slot| slot.id == slot_id)
         .ok_or_else(|| AppError::ConfigSaveError("模型槽位不存在，请先保存模型设置".into()))?;
     store_slot_key(slot, plain, has_master_password)?;
-    set_config(cfg)
+    set_config_locked(cfg)
 }
 
 fn store_slot_key(slot: &mut crate::types::ModelSlot, plain: &str, has_master_password: bool) -> Result<(), AppError> {
@@ -252,6 +262,7 @@ fn update_cheap_api_key(
 /// 重置所有配置为默认值（保留 master_password 与 api_key_encrypted？任务书：重置全部。
 /// 这里重置非加密字段，保留主密码盐 + 已加密的 api_key，避免误清密钥）
 pub fn reset() -> Result<AppConfig, AppError> {
+    let _guard = write_lock();
     let mut d = default_config();
     // 保留主密码与已加密 key（重置不应清掉用户凭据，避免数据无法恢复）
     let old = get_config();
@@ -259,7 +270,7 @@ pub fn reset() -> Result<AppConfig, AppError> {
     d.master_password_salt = old.master_password_salt;
     d.master_password_check = old.master_password_check;
     d.api_key_encrypted = old.api_key_encrypted;
-    set_config(d.clone())?;
+    set_config_locked(d.clone())?;
     Ok(d)
 }
 
@@ -267,6 +278,7 @@ pub fn reset() -> Result<AppConfig, AppError> {
 
 /// 设置主密码（首次引导 / 修改）：生成盐 → 派生密钥 → 加密校验段 → 存内存 → 持久化
 pub fn set_master_password(password: &str) -> Result<(), AppError> {
+    let _guard = write_lock();
     if password.is_empty() {
         return Err(AppError::EncryptionError("主密码不能为空".into()));
     }
@@ -278,12 +290,12 @@ pub fn set_master_password(password: &str) -> Result<(), AppError> {
     // 用派生密钥加密固定校验明文，后续 unlock 时用于验证密码是否正确
     let check = encryption::encrypt_with_key(&key, "ling-check-v1")?;
     reencrypt_api_keys(&mut cfg, previous_key.as_ref(), &key)?;
-    encryption::set_key(key);
-
     cfg.master_password_salt = Some(salt_b64);
     cfg.has_master_password = true;
     cfg.master_password_check = Some(check);
-    set_config(cfg)
+    set_config_locked(cfg)?;
+    encryption::set_key(key);
+    Ok(())
 }
 
 fn reencrypt_api_keys(
@@ -314,6 +326,7 @@ fn reencrypt_api_keys(
 
 /// 解锁：用主密码 + 已存盐派生密钥，先解密校验段验证密码正确性，再持有密钥
 pub fn unlock(password: &str) -> Result<bool, AppError> {
+    let _guard = write_lock();
     let cfg = get_config();
     let salt_b64 = cfg
         .master_password_salt
@@ -368,8 +381,21 @@ fn save_config_file(cfg: &AppConfig) -> Result<(), AppError> {
         .map_err(|e| AppError::ConfigSaveError(format!("创建配置目录失败：{e}")))?;
     let s = serde_json::to_string_pretty(cfg)
         .map_err(|e| AppError::ConfigSaveError(format!("序列化失败：{e}")))?;
-    std::fs::write(config::config_path(), s)
-        .map_err(|e| AppError::ConfigSaveError(format!("写入失败：{e}")))?;
+    // 同目录临时文件写完后替换，避免中断时留下截断的配置。
+    use std::io::Write;
+    let path = config::config_path();
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(s.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, &path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(AppError::ConfigSaveError(format!("写入失败：{e}")));
+    }
     Ok(())
 }
 
@@ -377,6 +403,49 @@ fn save_config_file(cfg: &AppConfig) -> Result<(), AppError> {
 fn notify_changed() {
     if let Some(app) = APP.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = app.emit("config-changed", ());
+    }
+}
+
+#[cfg(test)]
+mod concurrent_write_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_updates_preserve_both_fields_and_valid_file() {
+        const CHILD: &str = "MEM_CONFIG_CONCURRENT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = std::env::temp_dir().join(format!("mem-concurrent-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "config::store::concurrent_write_tests::concurrent_updates_preserve_both_fields_and_valid_file"])
+                .env(CHILD, "1").env("USERPROFILE", &dir).output().unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(output.status.success(), "{} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        set_config(default_config()).unwrap();
+        for field in ["api_key_plain", "api_key_encrypted", "cheap_api_key_plain",
+            "cheap_api_key_encrypted", "has_master_password", "master_password_salt", "master_password_check"] {
+            assert!(update(&HashMap::from([(field.into(), Value::Null)])).is_err());
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = [
+            ("theme", Value::String("light".into())),
+            ("proxy_enabled", Value::Bool(true)),
+        ].into_iter().map(|(key, value)| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..20 {
+                    update(&HashMap::from([(key.to_string(), value.clone())])).unwrap();
+                }
+            })
+        }).collect();
+        for thread in threads { thread.join().unwrap(); }
+        for cfg in [get_runtime_config(), load_from_file().unwrap()] {
+            assert_eq!(cfg.theme, "light");
+            assert!(cfg.proxy_enabled);
+        }
     }
 }
 

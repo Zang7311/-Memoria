@@ -62,10 +62,11 @@ async fn generate_and_emit(
 ) -> Result<(), AppError> {
     // 读取配置中心（AI-7 实现）：真实配置从 ~/.铃记忆体/config.json 加载，
     // 不再使用硬编码默认值（修复 API 无法接入的问题）
-    let cfg = crate::config::store::get_runtime_config();
+    let mut cfg = crate::config::store::get_runtime_config();
+    cfg.model_mode = crate::network::monitor::effective_model_mode(&cfg).to_string();
     let classification_input = crate::attachments::classification_input(input, attachments);
-    let api_key = if cfg.models.is_empty() { decrypt_api_key(&cfg)? } else { None };
-    let cheap_api_key = if cfg.models.is_empty() {
+    let api_key = if cfg.model_mode == "api" && cfg.models.is_empty() { decrypt_api_key(&cfg)? } else { None };
+    let cheap_api_key = if cfg.model_mode == "api" && cfg.models.is_empty() {
         if attachments.is_empty() { decrypt_cheap_api_key(&cfg)? }
         else { decrypt_cheap_api_key(&cfg).ok().flatten() }
     } else { None };

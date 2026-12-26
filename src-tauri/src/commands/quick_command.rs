@@ -168,26 +168,23 @@ pub fn list_quick_commands() -> ListQuickCommandsResponse {
 /// 新增或更新一条快捷指令
 #[tauri::command]
 pub fn save_quick_command(request: SaveQuickCommandRequest) -> Result<(), AppError> {
-    let mut cfg = config::store::get_config();
-    if let Some(existing) = cfg
-        .quick_commands
-        .iter_mut()
-        .find(|c| c.id == request.command.id)
-    {
-        *existing = request.command;
-    } else {
-        cfg.quick_commands.push(request.command);
-    }
-    config::store::set_config(cfg)
+    config::store::modify_config(|cfg| {
+        if let Some(existing) = cfg.quick_commands.iter_mut().find(|c| c.id == request.command.id) {
+            *existing = request.command;
+        } else {
+            cfg.quick_commands.push(request.command);
+        }
+        Ok(())
+    })
 }
 
 /// 删除一条快捷指令
 #[tauri::command]
 pub fn delete_quick_command(request: DeleteQuickCommandRequest) -> Result<(), AppError> {
-    let mut cfg = config::store::get_config();
-    cfg.quick_commands
-        .retain(|c| c.id != request.command_id);
-    config::store::set_config(cfg)
+    config::store::modify_config(|cfg| {
+        cfg.quick_commands.retain(|c| c.id != request.command_id);
+        Ok(())
+    })
 }
 
 // ==================== 快捷指令：执行 ====================
