@@ -39,7 +39,6 @@ function selectTool(id: string) {
     <template v-else-if="props.section === 'model'">
       <ModelSettings />
       <GeneralSettings section="model" />
-      <LocalAiSettings section="chat" />
     </template>
     <PersonaSettings v-else-if="props.section === 'chat'" section="chat" />
     <PersonaSettings v-else-if="props.section === 'appearance'" section="appearance" />

@@ -171,9 +171,11 @@ onMounted(async () => {
           <SettingsSection :key="current.key" :section="current.key" @navigate="navigate" />
         </KeepAlive>
       </div>
-      <footer v-if="currentDirty.length" class="save-bar">
-        <span role="status">{{ barError || '当前分区有未保存的更改' }}</span>
-        <AppButton variant="primary" :disabled="savingPage" @click="saveCurrent">{{ savingPage ? '保存中…' : '保存更改' }}</AppButton>
+      <footer v-if="currentDirty.length || active === 'model'" class="save-bar">
+        <span role="status">{{ barError || (currentDirty.length ? '当前分区有未保存的更改' : '模型设置已保存') }}</span>
+        <AppButton variant="primary" :disabled="savingPage || !currentDirty.length" @click="saveCurrent">
+          {{ savingPage ? '保存中…' : active === 'model' ? '保存模型设置' : '保存更改' }}
+        </AppButton>
       </footer>
     </div>
 
@@ -267,8 +269,8 @@ onMounted(async () => {
   display: flex;
   align-items: baseline;
   gap: var(--ui-sp-2);
-  height: var(--ui-head-h);
-  padding: 0 var(--ui-sp-5);
+  min-height: var(--ui-head-h);
+  padding: var(--ui-sp-2) var(--ui-sp-5) 0;
   padding-right: calc(var(--ui-sp-6) + var(--ui-sp-5));
   border-bottom: 1px solid var(--ui-border);
 }

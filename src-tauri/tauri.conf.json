@@ -13,6 +13,8 @@
     "windows": [
       {
         "title": "铃·记忆体",
+        "theme": "Dark",
+        "backgroundColor": "#1d1b1f",
         "width": 1200,
         "height": 720,
         "minWidth": 960,

@@ -193,22 +193,9 @@ const THEME_ITEMS = [
   { id: 'ios-flat', label: 'iOS 扁平' },
   { id: 'ios-glass', label: 'iOS 毛玻璃' },
 ]
-const EMOJI_ITEMS = [
-  { id: 'off', label: '关闭' },
-  { id: 'partial', label: '局部' },
-  { id: 'all', label: '全部' },
-]
-
 function onTheme(id: string) {
   void setting.setTheme(id as ThemeKey)
 }
-async function setEmojiMode(m: string) {
-  const mode = m as 'off' | 'partial' | 'all'
-  setting.emojiMode = mode
-  await setting.update({ emoji_mode: mode })
-  toastOk(`Emoji 显示已设为：${mode === 'off' ? '关闭' : mode === 'partial' ? '局部' : '全部'}`)
-}
-
 // 自定义外观使用独立草稿，应用时才写入配置。
 const accentColor = ref('')
 const dangerColor = ref('')
@@ -374,9 +361,6 @@ onMounted(async () => {
       <AppField label="回复思考深度" hint="影响思考的深入程度，具体效果取决于模型。">
         <input v-model.number="replyDepth" class="range" type="range" min="1" max="4" step="1" />
         <p class="status-line">当前：{{ ['快速', '平衡', '深入', '认真思考'][replyDepth - 1] }}</p>
-      </AppField>
-      <AppField label="Emoji 显示" hint="控制回复中的 Emoji 显示范围，切换后立即保存。">
-        <AppTabs :items="EMOJI_ITEMS" :model-value="setting.emojiMode" @update:model-value="setEmojiMode" />
       </AppField>
       <AppField label="日语修饰词浓度" hint="0-30；越高铃说话越带日语腔调，0 就是纯中文。">
         <input v-model.number="mixRate" class="range" type="range" min="0" max="30" />

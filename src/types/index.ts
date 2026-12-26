@@ -430,6 +430,8 @@ export interface ChatRouteInfo {
 /** Ollama 本地 AI 检测结果 */
 export interface DetectOllamaResponse {
   installed: boolean
+  running: boolean
+  cli_available: boolean
   models: string[]
 }
 

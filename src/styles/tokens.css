@@ -433,6 +433,8 @@ body {
 .app-root .bubble-suzu { background: var(--bubble-suzu-bg) !important; }
 .app-root .bubble-user { background: var(--bubble-user-bg) !important; }
 
+html { background: #1d1b1f; }
+html:has(.app-root.light) { background: #ffffff; }
 html,
 body {
   margin: 0;

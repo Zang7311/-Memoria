@@ -111,6 +111,10 @@ export function detectOllama(): Promise<DetectOllamaResponse> {
   return invoke('detect_ollama')
 }
 
+export function startOllama(): Promise<void> {
+  return invoke('start_ollama')
+}
+
 /** 一键拉取本地模型（ollama pull，阻塞等待完成） */
 export function pullModel(model: string): Promise<string> {
   return invoke('pull_model', { model })
