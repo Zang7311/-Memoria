@@ -3,50 +3,72 @@
 use crate::error::AppError;
 use serde::Serialize;
 
-/// 检测结果：是否已安装 Ollama + 已安装的模型列表
+/// 查找 PATH 和 Windows 常见安装位置中的 Ollama。
+pub(crate) fn ollama_executable() -> Option<std::path::PathBuf> {
+    let name = if cfg!(windows) { "ollama.exe" } else { "ollama" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let path = dir.join(name);
+            if path.is_file() { return Some(path); }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for (variable, relative) in [
+            ("LOCALAPPDATA", r"Programs\Ollama\ollama.exe"),
+            ("ProgramFiles", r"Ollama\ollama.exe"),
+        ] {
+            if let Some(base) = std::env::var_os(variable) {
+                let path = std::path::PathBuf::from(base).join(relative);
+                if path.is_file() { return Some(path); }
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Serialize)]
 pub struct DetectOllamaResponse {
     pub installed: bool,
+    pub running: bool,
+    pub cli_available: bool,
     pub models: Vec<String>,
 }
 
-/// 检测 Ollama 服务是否可用，并列出已安装模型（GET /api/tags）
+/// 分别检查本地程序和服务。回环请求始终直连。
 #[tauri::command]
 pub async fn detect_ollama() -> Result<DetectOllamaResponse, AppError> {
-    let client = crate::engine::net::finish_client(crate::engine::net::client_builder(&crate::config::store::get_config())
-        .timeout(std::time::Duration::from_secs(5))
-    )?;
-    let resp = match client.get("http://localhost:11434/api/tags").send().await {
-        Ok(r) if r.status().is_success() => r,
-        _ => {
-            return Ok(DetectOllamaResponse {
-                installed: false,
-                models: Vec::new(),
-            })
-        }
+    let cli_available = ollama_executable().is_some();
+    let client = crate::engine::local::ollama_client()?;
+    let response = client.get("http://127.0.0.1:11434/api/tags")
+        .timeout(std::time::Duration::from_secs(3)).send().await;
+    let tags = match response {
+        Ok(resp) if resp.status().is_success() => resp.json::<serde_json::Value>().await.ok(),
+        _ => None,
     };
-    let json: serde_json::Value = match resp.json().await {
-        Ok(v) => v,
-        Err(_) => {
-            return Ok(DetectOllamaResponse {
-                installed: true,
-                models: Vec::new(),
-            })
-        }
-    };
-    let models = json
-        .get("models")
-        .and_then(|m| m.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(DetectOllamaResponse {
-        installed: true,
-        models,
-    })
+    let list = tags.as_ref().and_then(|v| v.get("models")).and_then(|v| v.as_array());
+    let running = list.is_some();
+    let models = list.into_iter().flatten()
+        .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
+        .collect();
+    Ok(DetectOllamaResponse { installed: cli_available || running, running, cli_available, models })
+}
+
+/// 仅在用户点击启动时启动本机服务。
+#[tauri::command]
+pub fn start_ollama() -> Result<(), AppError> {
+    let exe = ollama_executable()
+        .ok_or_else(|| AppError::ModelError("未找到 Ollama 程序".into()))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("serve").stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.spawn().map_err(|e| AppError::ModelError(format!("启动 Ollama 失败：{e}")))?;
+    Ok(())
 }
 
 /// 一键拉取本地模型（ollama pull <model>），阻塞等待完成
@@ -54,11 +76,13 @@ pub async fn detect_ollama() -> Result<DetectOllamaResponse, AppError> {
 #[tauri::command]
 pub async fn pull_model(model: String) -> Result<String, AppError> {
     let name = model.trim();
-    if name.is_empty() {
-        return Err(AppError::ConfigError("模型名不能为空".into()));
+    if name.is_empty() || name.starts_with('-') || name.chars().any(char::is_whitespace) {
+        return Err(AppError::ConfigError("模型名不能为空，也不能包含空格或以短横线开头".into()));
     }
     log::info!("[local-ai] 开始拉取模型：{name}");
-    let output = tokio::process::Command::new("ollama")
+    let output = tokio::process::Command::new(
+        ollama_executable().ok_or_else(|| AppError::ModelError("未找到 Ollama 程序".into()))?
+    )
         .args(["pull", name])
         .output()
         .await

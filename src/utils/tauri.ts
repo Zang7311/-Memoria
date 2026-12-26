@@ -111,6 +111,10 @@ export function detectOllama(): Promise<DetectOllamaResponse> {
   return invoke('detect_ollama')
 }
 
+export function startOllama(): Promise<void> {
+  return invoke('start_ollama')
+}
+
 /** 一键拉取本地模型（ollama pull，阻塞等待完成） */
 export function pullModel(model: string): Promise<string> {
   return invoke('pull_model', { model })
@@ -473,6 +477,18 @@ export function setFloatingBallVisibility(visible: boolean): Promise<void> {
   return invoke('set_floating_ball_visibility', { request: { visible } })
 }
 
+export function setPetStyle(style: 'native' | 'ball' | 'off'): Promise<void> {
+  return invoke('set_pet_style', { style })
+}
+
+export function getPetVisibility(): Promise<boolean> {
+  return invoke('get_pet_visibility')
+}
+
+export function togglePetVisibility(): Promise<boolean> {
+  return invoke('toggle_pet_visibility')
+}
+
 // ==================== v0.6 悬浮球重构：鼠标穿透 ====================
 
 /** 切换悬浮球鼠标穿透（开启后窗口忽略鼠标事件，托盘菜单可恢复），返回最新状态 */
@@ -672,8 +688,8 @@ export function getNetworkStatus(): Promise<GetNetworkStatusResponse> {
   return invoke('get_network_status')
 }
 
-export function networkDiagnostic(): Promise<string> {
-  return invoke('network_diagnostic')
+export function networkDiagnostic(proxyEnabled?: boolean, proxyUrl?: string | null): Promise<string> {
+  return invoke('network_diagnostic', { proxyEnabled, proxyUrl })
 }
 
 /** 监听同步进度事件 */
@@ -752,6 +768,8 @@ export interface NativePetStatus {
   exe_path: string
   /** 给用户看的一句话 */
   message: string
+  /** 实际渲染方式，尚未报告时为空 */
+  renderer: 'live2d' | 'frames' | 'png' | null
 }
 
 /** 查询原生桌宠状态 */

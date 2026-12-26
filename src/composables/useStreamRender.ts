@@ -133,6 +133,7 @@ export function useStreamRender() {
 
   // —— 处理结束 ——
   function handleEnd() {
+    if (!activeId) return
     if (delegationActive && activeRequestId) return
     // 兼容旧 mock：计划卡状态是可选的，没有 store 方法时不能把收尾流程弄崩
     chat.clearPlan?.()
@@ -149,8 +150,11 @@ export function useStreamRender() {
   }
 
   // —— 处理错误 ——
-  function handleError(_error: string) {
-    if (activeId) chat.errorStream(activeId)
+  function handleError(error: string) {
+    if (!activeId) return
+    const message = chat.messages.find(m => m.id === activeId)
+    if (message) message.content += (message.content ? '\n\n' : '') + '回复失败：' + error
+    chat.errorStream(activeId)
     activeId = null
     activeRequestId = null
     chat.saveCurrentSession().catch(() => {})
@@ -276,9 +280,9 @@ export function useStreamRender() {
         handleError('附件发送失败，请检查文件和模型配置后重试')
         return false
       }
-      // 后端未实现或 IPC 异常：退化为 mock，保证 UI 可演示
-      console.warn('[send_message] 调用失败，回退 mock：', e)
-      await runMock(content)
+      console.warn('[send_message] 调用失败：', e)
+      handleError('无法发送消息，请检查应用状态后重试。')
+      return false
     }
   }
 

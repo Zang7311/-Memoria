@@ -67,6 +67,10 @@ fn floating_ball_start_position(app: &tauri::AppHandle) -> (f64, f64) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let Some(_instance_guard) = desktop::single_instance::acquire() else {
+        return;
+    };
     // —— 主窗口/悬浮球卡顿修复：WebView2 强制软件渲染（老显卡 R7 350 GPU 合成不稳定）
     // 2026-10-17 试过启用它排查桌宠窗口错位：无效（软件渲染下依然错位），已恢复注释。
     // 注意：必须在任何 webview 创建前设置；若报 0x8007139F 通常是残留实例占用
@@ -180,23 +184,9 @@ pub fn run() {
 
             // 桌宠是常驻的：配置里开着「显示桌宠」就随应用启动出现，
             // 不该每次手动去点托盘。首次安装默认开启。
-            if config::store::get_config().floating_ball_enabled {
-                if let Some(ball) = app.get_webview_window("floating-ball") {
-                    let _ = ball.show();
-                }
-            }
-
-            // 原生桌宠（独立进程 + Live2D）：配置里开着就随之起来。
-            // 找不到程序（开发态没构建）只是不启动，不影响应用本身。
-            match desktop::native_pet::sync_with_config(app.handle()) {
-                Ok(st) => {
-                    if st.running {
-                        log::info!("[native-pet] {}", st.message);
-                    } else {
-                        log::info!("[native-pet] 未启动：{}", st.message);
-                    }
-                }
-                Err(e) => log::warn!("[native-pet] 启动失败：{e}"),
+            // 统一恢复一种形态，并修复旧配置中两个开关同时开启的情况。
+            if let Err(e) = desktop::pet_manager::reconcile(app.handle()) {
+                log::warn!("[pet] 恢复桌宠失败：{e}");
             }
 
             // 临时调试通道（v0.6 悬浮球诊断，发布前移除）：前端 emit ball-diag → 打印到日志
@@ -310,6 +300,9 @@ pub fn run() {
             commands::ui_image::save_ui_image,
             deps::check_dependency,
             commands::tray::set_floating_ball_visibility,
+            desktop::pet_manager::set_pet_style,
+            desktop::pet_manager::toggle_pet_visibility,
+            desktop::pet_manager::get_pet_visibility,
             commands::main_window::ensure_main_window,
             commands::ball::set_floating_ball_click_through,
             commands::ball::get_floating_ball_click_through,
@@ -357,6 +350,7 @@ pub fn run() {
             commands::admin::restart_as_admin,
             // —— 收尾工程师：一键本地部署 AI ——
             commands::local_ai::detect_ollama,
+            commands::local_ai::start_ollama,
             commands::local_ai::pull_model,
             commands::local_ai::detect_gpu_vram,
             commands::local_ai::set_ollama_models_path,

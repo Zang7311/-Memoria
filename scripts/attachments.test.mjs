@@ -79,13 +79,27 @@ function inputPanel(send = async () => true) {
     '../stores/chatStore': { useChatStore: () => chat },
     '../stores/settingStore': { useSettingStore: () => ({ depth: 2 }) },
     '../utils/attachments': files,
+    '../utils/fileDrop': { DROP_EVENT: 'file-drop' },
     '../composables/useStreamRender': { useStreamRender: () => ({
       send: async (...args) => { calls.push(args); return send(...args) },
       sendAgent: async () => calls.push('agent'), cancelAgent() {},
     }) },
-  }, '\nexport { attachments, attachmentError, readingFiles, agentMode, selectFiles, handleSend }')
+  }, '\nexport { attachments, attachmentError, readingFiles, agentMode, selectFiles, handleSend, onKeydown }')
   return { panel, chat, calls }
 }
+
+test('IME confirmation does not send a message', () => {
+  const { panel, chat, calls } = inputPanel()
+  chat.inputText = '你好'
+  let prevented = false
+  panel.onKeydown({ key: 'Enter', isComposing: true, preventDefault() { prevented = true } })
+  panel.onKeydown({ key: 'Enter', keyCode: 229, preventDefault() { prevented = true } })
+  assert.equal(calls.length, 0)
+  assert.equal(prevented, false)
+  panel.onKeydown({ key: 'Enter', preventDefault() { prevented = true } })
+  assert.equal(calls.length, 1)
+  assert.equal(prevented, true)
+})
 
 test('picker accepts valid files, reports unsupported ones, and allows removal', async () => {
   const { panel } = inputPanel()
@@ -122,11 +136,11 @@ test('failed sends retain selected attachments; reading blocks sending', async (
   assert.equal(chat.inputText, '你好')
 })
 
-test('text-only input retains its original clearing behavior on listener failure', async () => {
+test('text-only input is retained on send failure', async () => {
   const { panel, chat } = inputPanel(async () => false)
   chat.inputText = '你好'
   await panel.handleSend()
-  assert.equal(chat.inputText, '')
+  assert.equal(chat.inputText, '你好')
   assert.equal(panel.attachmentError.value, '')
 })
 
@@ -171,6 +185,7 @@ async function rendererFixture(failSend = false, failedListener = null) {
     '../stores/quickCommandStore': { useQuickCommandStore: () => ({ commands: [], load: async () => { throw new Error('must not intercept attachments') } }) },
     '../stores/milestoneStore': { useMilestoneStore: () => ({ recordChat: async () => {}, record: async () => {} }) },
     '../utils/tauri': api,
+    '../utils/dialog': { confirmDialog: async () => false },
   })
   return { renderer: useStreamRender(), callbacks, chat, sent, saved }
 }
@@ -189,7 +204,8 @@ test('renderer sends data but persists only attachment names and kinds', async (
 test('failed attachment IPC does not silently generate a mock success', async () => {
   const { renderer, chat } = await rendererFixture(true)
   assert.equal(await renderer.send('你好', 2, [image]), false)
-  assert.equal(chat.messages[1].content, '')
+  assert.match(chat.messages[1].content, /回复失败/)
+  assert.equal(chat.messages[1].content.includes('secret response'), false)
   assert.equal(chat.isLoading, false)
   assert.equal(chat.interruptedIds[chat.messages[1].id], true)
 })

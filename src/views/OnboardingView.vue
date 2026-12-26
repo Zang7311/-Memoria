@@ -12,6 +12,7 @@ const dataPath = ref('')
 const modelMode = ref<'script' | 'api' | 'local'>('script')
 const apiBaseUrl = ref('')
 const apiKey = ref('')
+const apiModel = ref('')
 const masterPwd = ref('')
 const masterPwd2 = ref('')
 const style = ref('daily')
@@ -36,6 +37,8 @@ const stepTitles = ['选择存储路径', '选择模式 & 设置主密码', '选
 
 onMounted(async () => {
   if (!setting.loaded) await setting.loadConfig()
+  apiBaseUrl.value = setting.apiBaseUrl ?? ''
+  apiModel.value = setting.apiModel
   dataPath.value = setting.dataPath
   if (!dataPath.value) dataPath.value = ''
 })
@@ -44,8 +47,17 @@ const canNext = computed(() => {
   if (step.value === 0) return dataPath.value.trim().length > 0
   if (step.value === 1) {
     // API 模式必须填地址；主密码若填需两次一致
-    if (modelMode.value === 'api' && !apiBaseUrl.value.trim()) return false
-    if (masterPwd.value && masterPwd.value !== masterPwd2.value) return false
+    if (modelMode.value === 'api') {
+      try {
+        const url = new URL(apiBaseUrl.value.trim())
+        if (!['http:', 'https:'].includes(url.protocol)) return false
+      } catch { return false }
+      if (!apiModel.value.trim()) return false
+      const main = setting.models.find(slot => slot.roles.includes('main'))
+      if (!apiKey.value.trim() && !main?.has_api_key && !setting.hasApiKey) return false
+      if (setting.hasMasterPassword && !setting.unlocked && !masterPwd.value) return false
+    }
+    if (!setting.hasMasterPassword && masterPwd.value && masterPwd.value !== masterPwd2.value) return false
     return true
   }
   return true
@@ -65,14 +77,17 @@ async function finish() {
   try {
     // 1) 设置主密码（可选，但推荐——用于加密 API Key）
     if (masterPwd.value) {
-      if (masterPwd.value !== masterPwd2.value) throw new Error('两次输入的主密码不一致')
-      await setting.setupMasterPassword(masterPwd.value)
+      if (setting.hasMasterPassword) {
+        if (!setting.unlocked) await setting.unlockVault(masterPwd.value)
+      } else {
+        if (masterPwd.value !== masterPwd2.value) throw new Error('两次输入的主密码不一致')
+        await setting.setupMasterPassword(masterPwd.value)
+      }
     }
     // 2) 保存选择
     const updates: Record<string, unknown> = {
       data_path: dataPath.value.trim() || setting.dataPath,
       model_mode: modelMode.value,
-      first_launch: false,
       theme: STYLES[style.value].theme,
       language_mix_rate: STYLES[style.value].mix,
       self_name: STYLES[style.value].self,
@@ -80,10 +95,29 @@ async function finish() {
       persona: style.value,
     }
     if (modelMode.value === 'api') {
-      updates.api_base_url = apiBaseUrl.value.trim() || null
-      if (apiKey.value.trim() && setting.unlocked) updates.api_key = apiKey.value.trim()
+      updates.api_base_url = apiBaseUrl.value.trim()
+      updates.api_model = apiModel.value.trim()
+      const slots = setting.models.map(slot => ({
+        id: slot.id, name: slot.name, base_url: slot.base_url,
+        roles: [...slot.roles], enabled: slot.enabled,
+      }))
+      let main = slots.find(slot => slot.roles.includes('main'))
+      if (!main) {
+        main = { id: '', name: '', base_url: null, roles: ['main'], enabled: true }
+        slots.push(main)
+      }
+      main.name = apiModel.value.trim()
+      main.base_url = apiBaseUrl.value.trim()
+      main.enabled = true
+      updates.models = slots
     }
     await setting.update(updates)
+    if (modelMode.value === 'api' && apiKey.value.trim()) {
+      const main = setting.models.find(slot => slot.enabled && slot.roles.includes('main'))
+      if (!main) throw new Error('主力模型保存失败，请重试')
+      await setting.saveSlotKey(main.id, apiKey.value.trim())
+    }
+    await setting.update({ first_launch: false })
     await setting.loadConfig()
     // 3) 通知 App 进入主界面
     window.dispatchEvent(new CustomEvent('onboarding-done'))
@@ -156,15 +190,19 @@ async function finish() {
 
         <div v-if="modelMode === 'api'" class="api-fields">
           <input v-model="apiBaseUrl" class="input full" placeholder="API 地址，如 https://api.example.com/v1" />
-          <input v-model="apiKey" type="password" class="input full" placeholder="API 密钥（加密存储）" />
+          <input v-model="apiModel" class="input full" placeholder="模型名称，例如 deepseek-chat" />
+          <input v-model="apiKey" type="password" class="input full" placeholder="API 密钥（已有密钥可留空）" />
+          <p class="hint">未设置主密码时，密钥将以明文保存。</p>
         </div>
 
-        <p class="hint" style="margin-top: 14px">设置主密码（用于加密 API Key，重装系统后输入相同密码可恢复）</p>
-        <div class="pwd-row">
-          <input v-model="masterPwd" type="password" class="input" placeholder="主密码（可选）" />
-          <input v-model="masterPwd2" type="password" class="input" placeholder="确认主密码" />
+        <p v-if="!setting.hasMasterPassword || !setting.unlocked" class="hint" style="margin-top: 14px">
+          {{ setting.hasMasterPassword ? '输入已有主密码以解锁密钥' : '可设置主密码来加密保存 API 密钥' }}
+        </p>
+        <div v-if="!setting.hasMasterPassword || !setting.unlocked" class="pwd-row">
+          <input v-model="masterPwd" type="password" class="input" :placeholder="setting.hasMasterPassword ? '已有主密码' : '主密码（可选）'" />
+          <input v-if="!setting.hasMasterPassword" v-model="masterPwd2" type="password" class="input" placeholder="确认主密码" />
         </div>
-        <div v-if="masterPwd && masterPwd !== masterPwd2" class="warn">两次密码不一致</div>
+        <div v-if="!setting.hasMasterPassword && masterPwd && masterPwd !== masterPwd2" class="warn">两次密码不一致</div>
       </div>
 
       <!-- 步 3：形象 -->

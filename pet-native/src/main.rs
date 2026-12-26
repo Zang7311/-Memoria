@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use image::imageops::FilterType;
 use winapi::shared::minwindef::{LPARAM, LRESULT, UINT, WPARAM};
-use winapi::shared::windef::{HBITMAP, HDC, HWND, POINT, RECT, SIZE};
+use winapi::shared::windef::{HBITMAP, HDC, HMONITOR, HWND, POINT, RECT, SIZE};
 use winapi::shared::winerror::ERROR_ALREADY_EXISTS;
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::handleapi::CloseHandle;
@@ -37,6 +37,8 @@ use winapi::um::winuser::*;
 const PET_PORT: u16 = 46180;
 /// 自定义消息：收到一条聊天气泡（lparam = Box<ChatBubble> 裸指针）
 const WM_APP_PET_SAY: UINT = WM_APP + 21;
+const WM_APP_PET_SPEECH: UINT = WM_APP + 22;
+const CLICK_THROUGH_HOTKEY: i32 = 1;
 
 /// 应用推过来的一条气泡（主线程接管所有权，处理完 drop）
 struct ChatBubble {
@@ -54,6 +56,76 @@ const FALL_GRAVITY: f32 = 2.5;
 const SLEEP_AFTER_SECS: u64 = 300;
 const LONG_PRESS_MS: u32 = 700;
 
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+
+    #[test]
+    fn bubble_duration_is_bounded_and_handles_invalid_values() {
+        assert_eq!(bubble_seconds(f32::NAN), 6.0);
+        assert_eq!(bubble_seconds(f32::INFINITY), 6.0);
+        assert_eq!(bubble_seconds(-10.0), 1.0);
+        assert_eq!(bubble_seconds(100.0), 15.0);
+    }
+
+    #[test]
+    fn background_removal_preserves_interior_dark_details() {
+        let mut img = image::RgbaImage::from_pixel(5, 5, image::Rgba([0, 0, 0, 255]));
+        for y in 1..4 {
+            for x in 1..4 {
+                img.put_pixel(x, y, image::Rgba([100, 80, 150, 255]));
+            }
+        }
+        img.put_pixel(2, 2, image::Rgba([0, 0, 0, 255]));
+        clear_edge_background(&mut img);
+        assert_eq!(img.get_pixel(0, 0)[3], 0);
+        assert_eq!(img.get_pixel(2, 2)[3], 255);
+    }
+
+    #[test]
+    fn resizing_does_not_mix_in_transparent_white() {
+        let mut img = image::RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(1, 0, image::Rgba([255, 255, 255, 0]));
+        let resized = resize_premultiplied(img, 8, 1);
+        assert!(resized.pixels().all(|p| p[1] == 0 && p[2] == 0));
+    }
+
+    #[test]
+    fn portrait_softens_only_the_outer_edge() {
+        let input = vec![255; 100 * 100 * 4];
+        let framed = frame_portrait(input, 100);
+        let alpha = |x: usize, y: usize| framed[(y * 100 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0);
+        assert!(alpha(1, 50) < alpha(3, 50));
+        assert_eq!(alpha(50, 50), 255);
+    }
+
+    #[test]
+    fn positions_fit_negative_monitor_coordinates() {
+        let area = RECT { left: -1920, top: -100, right: 0, bottom: 980 };
+        assert_eq!(fit_position(-2100, 1200, 200, 300, &area), (-1920, 680));
+    }
+
+    #[test]
+    fn bundled_avatar_has_visible_pixels() {
+        let bgra = load_avatar("assets/avatar.png", 300);
+        assert_eq!(bgra.len(), 300 * 300 * 4);
+        assert!(bgra.chunks_exact(4).any(|p| p[3] == 255));
+        assert_eq!(bgra[3], 0);
+        // 需要检查透明边缘时可显式导出预览，正常测试不写文件。
+        if let Some(path) = std::env::var_os("PET_PREVIEW_PATH") {
+            let mut rgba = image::RgbaImage::new(300, 300);
+            for (p, c) in rgba.pixels_mut().zip(bgra.chunks_exact(4)) {
+                let a = u32::from(c[3]);
+                let unpremul = |v: u8| if a == 0 { 0 } else { ((u32::from(v) * 255 + a / 2) / a).min(255) as u8 };
+                *p = image::Rgba([unpremul(c[2]), unpremul(c[1]), unpremul(c[0]), c[3]]);
+            }
+            rgba.save(path).expect("save preview");
+        }
+    }
+}
+
 /// 启动参数（由《铃·记忆体》托管启动时传入；手动双击时全为空，行为和以前一样）
 #[derive(Default)]
 struct RunOpts {
@@ -61,12 +133,48 @@ struct RunOpts {
     data_dir: Option<std::path::PathBuf>,
     /// 父进程 PID：应用一退出桌宠就跟着关掉，不留一个没人管的孤儿进程
     parent_pid: Option<u32>,
+    speech: Option<bool>,
+    persona: Option<String>,
 }
 
 static OPTS: std::sync::OnceLock<RunOpts> = std::sync::OnceLock::new();
 
 /// 冒不冒气泡（应用通过 cfg 帧同步；关掉后连点击/摸头的本地反应也不说话）
 static SPEECH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static PERSONA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn persona_code(name: &str) -> u8 {
+    match name {
+        "chuunibyou" => 1,
+        "healing" => 2,
+        "lewd" => 3,
+        _ => 0,
+    }
+}
+
+fn reaction(kind: &str) -> &'static str {
+    match (PERSONA.load(std::sync::atomic::Ordering::Relaxed), kind) {
+        (1, "poke") => "被选中的人，找本座有事吗？",
+        (1, "pat") => "哼，这份魔力还不错。",
+        (1, "sleep") => "力量暂时耗尽，容我休息片刻。",
+        (2, "poke") => "我在呢，慢慢说。",
+        (2, "pat") => "好温柔呀，谢谢你。",
+        (2, "sleep") => "有一点困了，先休息一下。",
+        (3, "poke") => "嘿嘿，想找我玩吗？",
+        (3, "pat") => "再摸一下嘛，嘿嘿。",
+        (3, "sleep") => "困啦，我先眯一会儿。",
+        (_, "poke") => "在呢，有什么事吗？",
+        (_, "pat") => "唔…好舒服。",
+        (_, _) => "有点困了…",
+    }
+}
+
+/// 向主程序报告实际渲染方式，附带进程号以忽略上次运行留下的状态。
+fn report_renderer(renderer: &str) {
+    if let Some(path) = state_path("pet-renderer.txt") {
+        let _ = std::fs::write(path, format!("{}:{renderer}", std::process::id()));
+    }
+}
 
 /// 解析 `--data-dir <目录>` / `--parent-pid <pid>`（`--key=value` 写法也认）
 fn parse_args() -> RunOpts {
@@ -91,6 +199,14 @@ fn parse_args() -> RunOpts {
                     opts.parent_pid = v.trim().parse().ok();
                 }
             }
+            "--speech" => {
+                opts.speech = take(inline, &mut args).and_then(|v| match v.as_str() {
+                    "0" => Some(false),
+                    "1" => Some(true),
+                    _ => None,
+                });
+            }
+            "--persona" => opts.persona = take(inline, &mut args),
             other => println!("[pet] 忽略不认识的参数：{other}"),
         }
     }
@@ -178,15 +294,10 @@ unsafe fn spawn_talk_listener(hwnd: HWND) {
                     let on = v.trim() != "0";
                     SPEECH_ON.store(on, std::sync::atomic::Ordering::Relaxed);
                     println!("[pet] 冒气泡开关 → {}", if on { "开" } else { "关" });
-                    // 关掉的瞬间把正在显示的气泡清掉
-                    if !on {
-                        if let Some(p) = &mut PET {
-                            p.bubble.clear();
-                            p.bubble_until = None;
-                            p.state = State::Idle;
-                            draw_frame(p);
-                        }
-                    }
+                    // 窗口状态和绘制只在窗口线程访问。
+                    PostMessageW(hwnd_addr as HWND, WM_APP_PET_SPEECH, on as WPARAM, 0);
+                } else if let Some(v) = payload.trim().strip_prefix("persona=") {
+                    PERSONA.store(persona_code(v), std::sync::atomic::Ordering::Relaxed);
                 }
                 continue;
             }
@@ -202,9 +313,10 @@ unsafe fn spawn_talk_listener(hwnd: HWND) {
             if body.is_empty() {
                 continue;
             }
-            let boxed = Box::new(ChatBubble { text: body, ttl, mood });
+            let boxed = Box::into_raw(Box::new(ChatBubble { text: body, ttl, mood }));
             // 窗口先没了就没人接这个 Box，就地回收，别泄漏
-            if PostMessageW(hwnd_addr as HWND, WM_APP_PET_SAY, 0, Box::into_raw(boxed) as LPARAM) == 0 {
+            if PostMessageW(hwnd_addr as HWND, WM_APP_PET_SAY, 0, boxed as LPARAM) == 0 {
+                drop(Box::from_raw(boxed));
                 break;
             }
         }
@@ -287,20 +399,125 @@ unsafe fn enable_dpi_awareness() -> bool {
     SetProcessDPIAware() != 0
 }
 
-/// 载入头像：缩放 + 近黑背景透明化 + 圆形裁剪 + 预乘 alpha（BGRA）
+/// 只清除与图像边缘相连的深色背景，保留人物内部的深色线条。
+fn clear_edge_background(img: &mut image::RgbaImage) {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 { return; }
+    let mut seen = vec![false; (w as usize) * (h as usize)];
+    let mut queue = std::collections::VecDeque::new();
+    let mut visit = |x: u32, y: u32, queue: &mut std::collections::VecDeque<(u32, u32)>| {
+        let i = (y as usize) * (w as usize) + x as usize;
+        if seen[i] { return; }
+        seen[i] = true;
+        let p = img.get_pixel(x, y);
+        if p[3] == 0 || u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) < 24 {
+            queue.push_back((x, y));
+        }
+    };
+    for x in 0..w {
+        visit(x, 0, &mut queue);
+        visit(x, h - 1, &mut queue);
+    }
+    for y in 0..h {
+        visit(0, y, &mut queue);
+        visit(w - 1, y, &mut queue);
+    }
+    // 检查与背景相连的像素，清除时保留其他颜色通道。
+    drop(visit);
+    while let Some((x, y)) = queue.pop_front() {
+        img.get_pixel_mut(x, y)[3] = 0;
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y), (x + 1, y),
+            (x, y.wrapping_sub(1)), (x, y + 1),
+        ] {
+            if nx >= w || ny >= h { continue; }
+            let i = (ny as usize) * (w as usize) + nx as usize;
+            if seen[i] { continue; }
+            seen[i] = true;
+            let p = img.get_pixel(nx, ny);
+            if p[3] == 0 || u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) < 24 {
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+}
+
+/// 先预乘再缩放，避免透明像素的 RGB 在边缘形成黑边或白边。
+fn resize_premultiplied(mut img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    for p in img.pixels_mut() {
+        let a = u16::from(p[3]);
+        for c in &mut p.0[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+    image::imageops::resize(&img, w, h, FilterType::Lanczos3)
+}
+
+/// 为静态头像加一圈柔和的银紫色边框，保留透明背景。
+fn frame_portrait(bgra: Vec<u8>, size: i32) -> Vec<u8> {
+    if size < 32 { return bgra; }
+    let side = size as u32;
+    let inner_side = ((side as f32 * 0.94).round() as u32).max(1);
+    // 数据已是预乘 BGRA，缩放时保持通道顺序。
+    let Some(source) = image::RgbaImage::from_raw(side, side, bgra) else { return Vec::new(); };
+    let portrait = image::imageops::resize(&source, inner_side, inner_side, FilterType::Lanczos3);
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    let center = size as f32 / 2.0;
+    let outer = center - 0.8;
+    let inner = inner_side as f32 / 2.0 - 0.8;
+    for y in 0..side {
+        for x in 0..side {
+            let dx = x as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - center;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let coverage = (outer - distance + 0.5).clamp(0.0, 1.0)
+                * (distance - inner + 0.5).clamp(0.0, 1.0);
+            if coverage == 0.0 { continue; }
+            let light = (0.55 - (dx + dy) / (size as f32 * 1.7)).clamp(0.0, 1.0);
+            let rgb = [132.0 + 105.0 * light, 112.0 + 119.0 * light, 190.0 + 65.0 * light];
+            let a = (coverage * 240.0).round() as u8;
+            let i = ((y * side + x) * 4) as usize;
+            out[i] = (rgb[2] * f32::from(a) / 255.0).round() as u8;
+            out[i + 1] = (rgb[1] * f32::from(a) / 255.0).round() as u8;
+            out[i + 2] = (rgb[0] * f32::from(a) / 255.0).round() as u8;
+            out[i + 3] = a;
+        }
+    }
+    let offset = (side - inner_side) / 2;
+    for (x, y, p) in portrait.enumerate_pixels() {
+        let i = (((y + offset) * side + x + offset) * 4) as usize;
+        let remain = 255 - u16::from(p[3]);
+        for c in 0..4 {
+            out[i + c] = (u16::from(p[c]) + (u16::from(out[i + c]) * remain + 127) / 255).min(255) as u8;
+        }
+    }
+    // 柔化外轮廓，中心肖像保持清晰。预乘通道同步衰减。
+    let feather = (size as f32 * 0.015).max(1.5);
+    for y in 0..side {
+        for x in 0..side {
+            let dx = x as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - center;
+            let k = ((outer - (dx * dx + dy * dy).sqrt()) / feather).clamp(0.0, 1.0);
+            let i = ((y * side + x) * 4) as usize;
+            for channel in &mut out[i..i + 4] {
+                *channel = (f32::from(*channel) * k).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 载入头像并应用抗锯齿圆形遮罩，输出预乘 BGRA。
 fn load_avatar(path: &str, size: i32) -> Vec<u8> {
     match image::open(path) {
         Ok(img) => {
-            let mut rgba = img.resize_exact(size as u32, size as u32, FilterType::Lanczos3).to_rgba8().into_raw();
-            // 原图四角是纯黑不透明背景（实测 RGB(1,0,0)、(0,0,0)），
-            // 圆形裁剪后会在圆边露出黑底 —— 先把近黑像素透明化。
-            // 铃的头发/衣服是紫色调（125,126,203 等），阈值压在 24 以内不会误伤。
-            for i in (0..rgba.len()).step_by(4) {
-                let sum = rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32;
-                if sum < 24 {
-                    rgba[i + 3] = 0;
-                }
-            }
+            let mut source = img.to_rgba8();
+            clear_edge_background(&mut source);
+            let side = source.width().min(source.height());
+            let crop = image::imageops::crop_imm(
+                &source, (source.width() - side) / 2, (source.height() - side) / 2, side, side
+            ).to_image();
+            let mut rgba = resize_premultiplied(crop, size as u32, size as u32).into_raw();
             // 圆形遮罩：圆外直接透明，圆边缘 1.5px 过渡；保留原图自身的 alpha
             let c = size as f32 / 2.0;
             let r = c - 1.0;
@@ -311,19 +528,19 @@ fn load_avatar(path: &str, size: i32) -> Vec<u8> {
                     let d = (dx * dx + dy * dy).sqrt();
                     let mask = ((r - d) / 1.5).clamp(0.0, 1.0);
                     let i = ((y * size + x) * 4) as usize;
-                    let orig = rgba[i + 3] as f32 / 255.0;
-                    rgba[i + 3] = (mask * orig * 255.0) as u8;
+                    for channel in &mut rgba[i..i + 4] {
+                        *channel = (f32::from(*channel) * mask).round() as u8;
+                    }
                 }
             }
             let mut out = vec![0u8; rgba.len()];
             for i in (0..rgba.len()).step_by(4) {
-                let a = rgba[i + 3] as u32;
-                out[i] = (rgba[i + 2] as u32 * a / 255) as u8;
-                out[i + 1] = (rgba[i + 1] as u32 * a / 255) as u8;
-                out[i + 2] = (rgba[i] as u32 * a / 255) as u8;
+                out[i] = rgba[i + 2];
+                out[i + 1] = rgba[i + 1];
+                out[i + 2] = rgba[i];
                 out[i + 3] = rgba[i + 3];
             }
-            out
+            frame_portrait(out, size)
         }
         Err(e) => {
             println!("[pet] 头像加载失败 {path}: {e}（用空图继续）");
@@ -332,22 +549,24 @@ fn load_avatar(path: &str, size: i32) -> Vec<u8> {
     }
 }
 
-/// 载入一张形象帧：等比铺满 + 预乘 alpha（BGRA）。
+/// 载入一张形象帧：等比缩放并居中，输出预乘 BGRA。
 /// 和头像不同：**不做**圆形裁剪、也不把深色抠掉——帧是端好背景的透明 PNG。
 fn load_frame(path: &str, size: i32) -> Vec<u8> {
     match image::open(path) {
         Ok(img) => {
-            let rgba = img
-                .resize_exact(size as u32, size as u32, FilterType::Lanczos3)
-                .to_rgba8()
-                .into_raw();
-            let mut out = vec![0u8; rgba.len()];
-            for i in (0..rgba.len()).step_by(4) {
-                let a = rgba[i + 3] as u32;
-                out[i] = (rgba[i + 2] as u32 * a / 255) as u8;
-                out[i + 1] = (rgba[i + 1] as u32 * a / 255) as u8;
-                out[i + 2] = (rgba[i] as u32 * a / 255) as u8;
-                out[i + 3] = rgba[i + 3];
+            let source = img.to_rgba8();
+            let (sw, sh) = source.dimensions();
+            if sw == 0 || sh == 0 || size <= 0 { return Vec::new(); }
+            let side = size as u32;
+            let scale = (side as f32 / sw as f32).min(side as f32 / sh as f32);
+            let dw = ((sw as f32 * scale).round() as u32).clamp(1, side);
+            let dh = ((sh as f32 * scale).round() as u32).clamp(1, side);
+            let resized = resize_premultiplied(source, dw, dh);
+            let mut out = vec![0u8; (side * side * 4) as usize];
+            let (ox, oy) = ((side - dw) / 2, (side - dh) / 2);
+            for (x, y, pixel) in resized.enumerate_pixels() {
+                let i = (((y + oy) * side + x + ox) * 4) as usize;
+                out[i..i + 4].copy_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
             }
             out
         }
@@ -605,6 +824,7 @@ unsafe fn draw_frame(p: &mut Pet) {
     if p.l2d.as_ref().map_or(false, |l| l.broken()) {
         println!("[pet] Live2D 连续出帧失败，改回 PNG 头像");
         p.l2d = None;
+        report_renderer("png");
     }
     // PNG 头像兜底（DLL 缺失 / 刚失败时走这条路）
     if !drew {
@@ -702,23 +922,20 @@ unsafe fn draw_frame(p: &mut Pet) {
     }
 }
 
-unsafe fn say(text: &str, secs: f32) {
-    // 本地反应（点一下、摸头、打瞌睡）：开关关掉就完全不出气泡
+fn bubble_seconds(secs: f32) -> f32 {
+    if secs.is_finite() { secs.clamp(1.0, 15.0) } else { 6.0 }
+}
+
+unsafe fn say_for_pet(p: &mut Pet, text: &str, secs: f32, mood: u8) {
     if !SPEECH_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    say_with_mood(text, secs, 0);
-}
-
-/// 冒一条气泡，并按情绪给气泡上色（0 平静 / 1 开心 / 2 难过 / 3 生气 / 4 好奇）
-unsafe fn say_with_mood(text: &str, secs: f32, mood: u8) {
-    if let Some(p) = &mut PET {
-        p.bubble = text.to_string();
-        p.bubble_mood = mood;
-        p.bubble_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
-        p.state = State::Talk;
-        draw_frame(p);
-    }
+    let secs = bubble_seconds(secs);
+    p.bubble = text.to_string();
+    p.bubble_mood = mood;
+    p.bubble_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+    p.state = State::Talk;
+    draw_frame(p);
 }
 
 unsafe fn save_position(p: &Pet) {
@@ -731,6 +948,26 @@ unsafe fn save_position(p: &Pet) {
         let _ = std::fs::write(path, format!("{lx},{ly}"));
         println!("[pet] 位置已保存: {lx},{ly}");
     }
+}
+
+/// 使用所在显示器的工作区，避开任务栏并支持负坐标的副屏。
+unsafe fn monitor_work_area(monitor: HMONITOR) -> RECT {
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+        return info.rcWork;
+    }
+    let mut rect: RECT = std::mem::zeroed();
+    if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut _ as *mut _, 0) == 0 {
+        rect.right = GetSystemMetrics(SM_CXSCREEN);
+        rect.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    rect
+}
+
+fn fit_position(x: i32, y: i32, w: i32, h: i32, area: &RECT) -> (i32, i32) {
+    (x.clamp(area.left, (area.right - w).max(area.left)),
+     y.clamp(area.top, (area.bottom - h).max(area.top)))
 }
 
 /// 读配置文本并去掉 UTF-8 BOM（用记事本/PowerShell 存的文件常带 BOM，
@@ -834,6 +1071,9 @@ unsafe fn apply_size(p: &mut Pet, logic: i32) {
     let left = wr.left;
 
     p.avatar = load_avatar(p.avatar_path.to_str().unwrap_or("assets/avatar.png"), new_role);
+    let frames_root = p.avatar_path.parent().unwrap_or(std::path::Path::new(".")).join("frames");
+    p.idle_frames = load_frames_dir(&frames_root.join("idle"), new_role);
+    p.talk_frames = load_frames_dir(&frames_root.join("talk"), new_role);
     if !p.bitmap.is_null() {
         DeleteObject(p.bitmap as *mut _);
     }
@@ -851,9 +1091,8 @@ unsafe fn apply_size(p: &mut Pet, logic: i32) {
 
     let new_top = bottom - new_phys_h;
     // 换大尺寸后别跑到屏幕外（keep 住底边，右边/上边超了就拉回来）
-    let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-    let new_left = if left + new_role > sw { (sw - new_role).max(0) } else { left };
-    let new_top = new_top.max(0).min((sh - new_phys_h).max(0));
+    let area = monitor_work_area(MonitorFromWindow(p.hwnd, MONITOR_DEFAULTTONEAREST));
+    let (new_left, new_top) = fit_position(left, new_top, new_role, new_phys_h, &area);
     SetWindowPos(p.hwnd, HWND_TOPMOST, new_left, new_top, new_role, new_phys_h, SWP_NOACTIVATE);
     draw_frame(p);
     save_config(p);
@@ -869,23 +1108,39 @@ unsafe fn load_position() -> Option<(i32, i32)> {
     Some((x, y))
 }
 
-unsafe fn start_fall() {
-    if let Some(p) = &mut PET {
+unsafe fn start_fall(p: &mut Pet) {
         let mut wr: RECT = std::mem::zeroed();
         GetWindowRect(p.hwnd, &mut wr);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        if screen_h - wr.bottom > 30 {
+        let area = monitor_work_area(MonitorFromWindow(p.hwnd, MONITOR_DEFAULTTONEAREST));
+        if area.bottom - wr.bottom > 30 {
             p.falling = true;
             p.fall_v = 0.0;
             p.bounce_count = 0;
         }
+}
+
+/// 穿透期间通过快捷键恢复，避免桌宠失去鼠标入口。
+unsafe fn toggle_click_through(p: &mut Pet) {
+    if !p.click_through {
+        if RegisterHotKey(p.hwnd, CLICK_THROUGH_HOTKEY, (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT) as u32, 'P' as u32) == 0 {
+            say_for_pet(p, "快捷键被占用，无法开启穿透", 4.0, 0);
+            return;
+        }
+    } else {
+        UnregisterHotKey(p.hwnd, CLICK_THROUGH_HOTKEY);
     }
+    p.click_through = !p.click_through;
+    let ex = GetWindowLongW(p.hwnd, GWL_EXSTYLE) as u32;
+    let ex = if p.click_through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
+    SetWindowLongW(p.hwnd, GWL_EXSTYLE, ex as i32);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             if let Some(p) = &mut PET {
+                p.falling = false;
+                p.fall_v = 0.0;
                 p.dragging = true;
                 p.moved = false;
                 p.long_press_fired = false;
@@ -930,23 +1185,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
+            let mut release = false;
             if let Some(p) = &mut PET {
                 if p.dragging {
-                    ReleaseCapture();
-                    KillTimer(hwnd, 2);
                     p.dragging = false;
+                    KillTimer(hwnd, 2);
+                    release = true;
                     if p.moved {
                         println!("[pet] 拖动结束");
                         // 松手后把下摆淡回来（掉落途中不重画，落地后逐帧淡入）
                         p.fade_target = 0.0;
-                        start_fall();
+                        start_fall(p);
                     } else if p.long_press_fired {
                         // 长按已在定时器里处理
+                        start_fall(p);
                     } else {
-                        say("在呢在呢～", 2.2);
+                        say_for_pet(p, reaction("poke"), 2.2, 0);
+                        start_fall(p);
                         println!("[pet] 单击说话");
                     }
                 }
+            }
+            if release { ReleaseCapture(); }
+            0
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            if let Some(p) = &mut PET {
+                if p.dragging {
+                    p.dragging = false;
+                    p.fade_target = 0.0;
+                    KillTimer(hwnd, 2);
+                    start_fall(p);
+                }
+            }
+            0
+        }
+        WM_HOTKEY if wparam == CLICK_THROUGH_HOTKEY as WPARAM => {
+            if let Some(p) = &mut PET {
+                if p.click_through { toggle_click_through(p); }
             }
             0
         }
@@ -965,7 +1241,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             } else {
                 msg.text.clone()
             };
-            say_with_mood(&shown, msg.ttl, msg.mood);
+            if let Some(p) = &mut PET {
+                say_for_pet(p, &shown, msg.ttl, msg.mood);
+            }
+            0
+        }
+        WM_APP_PET_SPEECH => {
+            let on = wparam != 0;
+            SPEECH_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+            if !on {
+                if let Some(p) = &mut PET {
+                    p.bubble.clear();
+                    p.bubble_until = None;
+                    p.state = State::Idle;
+                    draw_frame(p);
+                }
+            }
             0
         }
         WM_TIMER => {
@@ -975,7 +1266,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     if p.dragging && !p.moved {
                         p.long_press_fired = true;
                         KillTimer(hwnd, 2);
-                        say("唔…好舒服", 2.5);
+                        say_for_pet(p, reaction("pat"), 2.5, 0);
                         println!("[pet] 摸头");
                     }
                 }
@@ -991,11 +1282,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     if p.falling {
                         let mut wr: RECT = std::mem::zeroed();
                         GetWindowRect(hwnd, &mut wr);
-                        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+                        let area = monitor_work_area(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
                         let mut y = wr.top as f32;
                         p.fall_v += FALL_GRAVITY;
                         y += p.fall_v;
-                        let floor = (screen_h - p.phys_h) as f32;
+                        let floor = (area.bottom - p.phys_h) as f32;
                         if y >= floor {
                             y = floor;
                             // 弹跳开关打开时最多弹两下：第一下大、第二下小；关掉就直接落地
@@ -1006,11 +1297,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                             } else {
                                 p.falling = false;
                                 p.fall_v = 0.0;
-                                save_position(p);
                                 println!("[pet] 落地停稳");
                             }
                         }
                         SetWindowPos(hwnd, HWND_TOPMOST, wr.left, y as i32, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        if !p.falling { save_position(p); }
                         return 0;
                     }
                     // 气泡超时
@@ -1031,7 +1322,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     // 长时间无操作 → 睡（只有从 Idle 进来才说一次话，睡着之后不再重复）
                     if p.state == State::Idle && Instant::now().duration_since(p.last_active).as_secs() > SLEEP_AFTER_SECS {
                         p.state = State::Sleep;
-                        say("有点困了…", 2.5);
+                        say_for_pet(p, reaction("sleep"), 2.5, 0);
                         p.state = State::Sleep;
                         println!("[pet] 打瞌睡");
                     }
@@ -1046,7 +1337,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 p.last_active = Instant::now();
                 let menu = CreatePopupMenu();
                 let ct_check = if p.click_through { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(menu, MF_STRING | ct_check, 1, wide("鼠标穿透").as_ptr());
+                AppendMenuW(menu, MF_STRING | ct_check, 1, wide("鼠标穿透（Ctrl+Alt+P 恢复）").as_ptr());
                 AppendMenuW(menu, MF_STRING, 2, wide("重置位置").as_ptr());
                 let bounce_check = if p.bounce_enabled { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(menu, MF_STRING | bounce_check, 7, wide("掉落时弹跳").as_ptr());
@@ -1073,15 +1364,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 DestroyMenu(menu);
                 match cmd {
                     1 => {
-                        p.click_through = !p.click_through;
-                        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                        let ex = if p.click_through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
-                        SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+                        toggle_click_through(p);
                         println!("[pet] 穿透 = {}", p.click_through);
                     }
                     2 => {
-                        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-                        SetWindowPos(hwnd, HWND_TOPMOST, sw - p.phys_w - (24.0 * p.scale) as i32, sh - p.phys_h - (48.0 * p.scale) as i32, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        let area = monitor_work_area(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+                        let (x, y) = fit_position(area.right - p.phys_w - (24.0 * p.scale) as i32,
+                            area.bottom - p.phys_h - (24.0 * p.scale) as i32, p.phys_w, p.phys_h, &area);
+                        SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                         save_position(p);
                     }
                     3 => apply_size(p, 100),
@@ -1110,6 +1400,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            UnregisterHotKey(hwnd, CLICK_THROUGH_HOTKEY);
             PostQuitMessage(0);
             0
         }
@@ -1119,6 +1410,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
 
 fn main() {
     let _ = OPTS.set(parse_args());
+    SPEECH_ON.store(OPTS.get().and_then(|o| o.speech).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+    PERSONA.store(OPTS.get().and_then(|o| o.persona.as_deref()).map(persona_code).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     unsafe {
         // 应用会自动拉起桌宠，用户又双击了快捷方式的话，留一只就够了
         if already_running() {
@@ -1174,28 +1467,31 @@ fn main() {
         }
 
         let l2d_wanted = load_config_live2d();
-        let l2d = if l2d_wanted {
+        let l2d = if l2d_wanted && idle_frames.is_empty() {
             live2d::Live2D::init(
                 exe_dir.as_deref().unwrap_or(std::path::Path::new(".")),
                 role_phys,
                 &load_config_model(),
             )
+        } else if !idle_frames.is_empty() {
+            None
         } else {
             println!("[pet] 配置里关了 Live2D（live2d=0），用 PNG 头像");
             None
         };
 
-        let mut x = (100.0 * scale) as i32;
-        let mut y = (100.0 * scale) as i32;
-        if let Some((lx, ly)) = load_position() {
-            x = (lx as f32 * scale) as i32;
-            y = (ly as f32 * scale) as i32;
+        report_renderer(if !idle_frames.is_empty() { "frames" } else if l2d.is_some() { "live2d" } else { "png" });
+
+        let (mut x, mut y) = if let Some((lx, ly)) = load_position() {
             println!("[pet] 读取位置: {lx},{ly} 逻辑");
+            ((lx as f32 * scale) as i32, (ly as f32 * scale) as i32)
         } else {
-            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            x = sw - phys_w - (24.0 * scale) as i32;
-            y = sh - phys_h - (48.0 * scale) as i32;
-        }
+            let area = monitor_work_area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY));
+            (area.right - phys_w - (24.0 * scale) as i32,
+             area.bottom - phys_h - (24.0 * scale) as i32)
+        };
+        let area = monitor_work_area(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
+        (x, y) = fit_position(x, y, phys_w, phys_h, &area);
 
         let hinstance = GetModuleHandleW(std::ptr::null());
         let class_name = wide("LingPetNative");

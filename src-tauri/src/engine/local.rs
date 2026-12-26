@@ -9,7 +9,12 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use tauri::AppHandle;
 
-const OLLAMA_BASE: &str = "http://localhost:11434";
+const OLLAMA_BASE: &str = "http://127.0.0.1:11434";
+
+pub(crate) fn ollama_client() -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder().no_proxy().build()
+        .map_err(|e| AppError::NetworkError(format!("创建本地连接失败：{e}")))
+}
 
 /// Ollama /api/tags 响应
 #[derive(Debug, Deserialize)]
@@ -39,16 +44,14 @@ struct ChatMessage {
 
 /// 检测 Ollama 服务是否可用，返回可用模型名
 async fn detect_model() -> Result<String, AppError> {
-    let cfg = crate::config::store::get_config();
-    let client = crate::engine::net::build_client(&cfg)?;
+    let client = ollama_client()?;
     let resp = client
         .get(format!("{OLLAMA_BASE}/api/tags"))
         .send()
         .await
         .map_err(|e| {
             AppError::ModelError(format!(
-                "未检测到 Ollama 服务，请手动启动或安装。{}",
-                crate::engine::net::connection_message(&cfg, OLLAMA_BASE, &e)
+                "无法连接本机 Ollama，请在模型设置中启动服务：{e}"
             ))
         })?;
 
@@ -82,10 +85,10 @@ pub async fn run_local(
 
     let (temperature, top_p, _) = engine::apply_depth(depth);
 
-    let mut messages: Vec<serde_json::Value> = context
-        .iter()
-        .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
-        .collect();
+    let cfg = crate::config::store::get_config();
+    let system = format!("{}\n{}", engine::persona::from_config(&cfg), engine::persona::CHAT_RULES);
+    let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
+    messages.extend(context.iter().map(|m| serde_json::json!({ "role": m.role, "content": m.content })));
     messages.push(serde_json::json!({ "role": "user", "content": input }));
 
     let body = serde_json::json!({
@@ -98,14 +101,13 @@ pub async fn run_local(
         },
     });
 
-    let cfg = crate::config::store::get_config();
-    let client = crate::engine::net::build_client(&cfg)?;
+    let client = ollama_client()?;
     let resp = client
         .post(format!("{OLLAMA_BASE}/api/chat"))
         .json(&body)
         .send()
         .await
-        .map_err(|e| AppError::NetworkError(crate::engine::net::connection_message(&cfg, OLLAMA_BASE, &e)))?;
+        .map_err(|e| AppError::NetworkError(format!("本机 Ollama 连接失败：{e}")))?;
 
     if !resp.status().is_success() {
         return Err(AppError::ModelError(format!(
@@ -119,7 +121,7 @@ pub async fn run_local(
     let mut buf = String::new();
 
     while let Some(item) = stream.next().await {
-        let bytes = item.map_err(|e| AppError::NetworkError(crate::engine::net::connection_message(&cfg, OLLAMA_BASE, &e)))?;
+        let bytes = item.map_err(|e| AppError::NetworkError(format!("本机 Ollama 连接失败：{e}")))?;
         buf.push_str(&String::from_utf8_lossy(&bytes));
 
         while let Some(pos) = buf.find('\n') {

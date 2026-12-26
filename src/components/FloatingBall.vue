@@ -45,7 +45,6 @@ const win = getCurrentWindow()
 const setting = useSettingStore()
 
 const mode = computed(() => setting.floatingBallMode)
-const enabled = computed(() => setting.floatingBallEnabled)
 const size = computed(() => setting.floatingBallSize)
 const opacity = computed(() => setting.floatingBallOpacity)
 const breathing = computed(() => setting.floatingBallBreathing)
@@ -96,7 +95,7 @@ function touch() {
   if (zzz.value) {
     zzz.value = false
     petState.value = 'idle'
-    say(pickPetLine('wake'))
+    say(pickPetLine('wake', Math.random, setting.persona))
   }
 }
 
@@ -134,7 +133,7 @@ async function startOsDrag() {
   if (osDragging) return
   osDragging = true
   petState.value = 'drag'
-  say(pickPetLine('drag'))
+  say(pickPetLine('drag', Math.random, setting.persona))
   try {
     await win.startDragging()
   } catch {
@@ -194,7 +193,7 @@ function backToIdle(delay: number) {
 function playPoke() {
   if (zzz.value) return
   petState.value = 'poke'
-  say(pickPetLine('poke'))
+  say(pickPetLine('poke', Math.random, setting.persona))
   backToIdle(420)
 }
 
@@ -204,7 +203,7 @@ function playPat() {
     return
   }
   petState.value = 'pat'
-  say(pickPetLine('pat'))
+  say(pickPetLine('pat', Math.random, setting.persona))
   backToIdle(950)
 }
 
@@ -230,7 +229,7 @@ function say(text: string) {
 async function dropAfterDrag() {
   petState.value = 'fall'
   backToIdle(560)
-  if (Math.random() < 0.5) say(pickPetLine('drop'))
+  if (Math.random() < 0.5) say(pickPetLine('drop', Math.random, setting.persona))
 }
 
 // ==================== 右键控制台 ====================
@@ -440,7 +439,7 @@ function maybeChatter() {
   if (!setting.floatingBallChatter) return
   if (petState.value !== 'idle' || panelOpen.value || askOpen.value || clickThrough.value || zzz.value) return
   // 深夜说贴心话，白天说日常话
-  say(pickChatterLine(new Date().getHours()))
+  say(pickChatterLine(new Date().getHours(), Math.random, setting.persona))
 }
 
 function maybeSleep() {
@@ -448,7 +447,7 @@ function maybeSleep() {
   if (Date.now() - lastActive < SLEEP_AFTER_MS) return
   zzz.value = true
   petState.value = 'sleep'
-  say(pickPetLine('sleep'))
+  say(pickPetLine('sleep', Math.random, setting.persona))
 }
 
 // ==================== 窗口事件 ====================
@@ -712,25 +711,16 @@ watch(size, async () => {
   }
 })
 
-watch(enabled, async (val) => {
-  try {
-    // 位置已在创建时定好，显示/隐藏只切可见性
-    if (val) await win.show()
-    else await win.hide()
-  } catch {
-    /* 忽略 */
-  }
-})
-
 // ==================== Live2D ====================
 const live2dMount = ref<HTMLDivElement | null>(null)
 const live2dReady = ref(false)
 let live2dCleanup: (() => void) | null = null
 let live2dRetries = 0
-let live2dReloaded = false
+let live2dLoadId = 0
 
-async function loadLive2D() {
-  if (mode.value !== 'live2d' || panelOpen.value) return
+async function loadLive2D(retry = false) {
+  if (mode.value !== 'live2d' || panelOpen.value || askOpen.value) return
+  const loadId = ++live2dLoadId
   live2dReady.value = false
   if (live2dCleanup) {
     live2dCleanup()
@@ -742,7 +732,7 @@ async function loadLive2D() {
     if (live2dRetries < 5) {
       live2dRetries += 1
       window.setTimeout(() => {
-        if (mode.value === 'live2d') void loadLive2D()
+        if (mode.value === 'live2d') void loadLive2D(retry)
       }, 300)
     }
     return
@@ -751,7 +741,7 @@ async function loadLive2D() {
   live2dMount.value.innerHTML = ''
   try {
     const { loadOml2d } = await import('oh-my-live2d')
-    if (!live2dMount.value) return
+    if (loadId !== live2dLoadId || mode.value !== 'live2d' || !live2dMount.value) return
     const container = live2dMount.value
     // 模型走前端静态资源（public/live2d，打包时进 dist）：
     // 之前用资源目录 + asset 协议，但资源在 F: 盘、assetProtocol scope 只放行 $HOME，
@@ -774,8 +764,10 @@ async function loadLive2D() {
       return
     }
     oml2d?.onLoad((status) => {
+      if (loadId !== live2dLoadId || live2dMount.value !== container || mode.value !== 'live2d') return
       if (status === 'fail') {
         live2dReady.value = false
+        if (guard) clearTimeout(guard)
         showNotice('Live2D 加载失败，先显示头像')
         try {
           oml2d?.destroy?.()
@@ -784,21 +776,22 @@ async function loadLive2D() {
         }
         return
       }
-      live2dReady.value = true
+      if (status === 'success') {
+        loaded = true
+        live2dReady.value = true
+        if (guard) clearTimeout(guard)
+      }
     })
     // 兜底：8 秒还没起来就重建一次（WebGL 上下文偶尔首次初始化失败），
     // 再不行就保留底垫头像 —— 桌宠窗口绝不能是"隐形"的。
     guard = window.setTimeout(() => {
-      const canvas = live2dMount.value?.querySelector('canvas') as HTMLCanvasElement | null
-      if (loaded || (canvas && canvas.width > 0 && canvas.height > 0)) {
-        live2dReady.value = true
+      if (loaded || loadId !== live2dLoadId || live2dMount.value !== container) return
+      if (!retry) {
+        void loadLive2D(true)
         return
       }
-      if (!live2dReloaded) {
-        live2dReloaded = true
-        void loadLive2D()
-        return
-      }
+      live2dCleanup?.()
+      live2dCleanup = null
       showNotice('Live2D 没起来，先显示头像')
     }, 8000)
     live2dCleanup = () => {
@@ -1004,9 +997,12 @@ async function loadLive2D() {
 }
 .pet-avatar {
   width: 88%;
-  height: 88%;
+  height: auto;
+  max-height: 88%;
+  aspect-ratio: 1;
   object-fit: cover;
   border-radius: 50%;
+  mask-image: radial-gradient(circle closest-side, #000 94%, transparent 100%);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
   pointer-events: none;
   transition: transform 0.25s ease, box-shadow 0.25s ease;

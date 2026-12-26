@@ -90,6 +90,7 @@ export const useChatStore = defineStore('chat', () => {
 
   // —— 新建会话 ——
   async function createSession() {
+    if (isLoading.value) return
     clearRoute()
     await saveCurrentSession().catch(() => {})
     const s = await createSessionCmd()
@@ -104,6 +105,7 @@ export const useChatStore = defineStore('chat', () => {
   // —— 切换会话 ——
   let _switchLock: Promise<void> | null = null
   async function switchSession(id: string) {
+    if (isLoading.value) return
     if (id === activeSessionId.value) return
     clearRoute()
     // 串行化切换，防止快速连点导致 messages 混入多个会话
@@ -119,23 +121,26 @@ export const useChatStore = defineStore('chat', () => {
   // —— 保存当前会话到后端（更新标题/计数/时间）串行化防并发 ——
   async function saveCurrentSession() {
     if (!activeSessionId.value) return
-    // 若已有保存在进行中，等它完成后再发起新的（防止并发覆盖）
-    if (_saveLock) {
-      await _saveLock.catch(() => {})
-    }
     const id = activeSessionId.value
-    const msgs = messages.value.slice()
-    _saveLock = saveSessionCmd(id, msgs).then((s) => {
+    const msgs = messages.value.map(message => ({ ...message }))
+    // 按调用顺序保存，并在排队时固定会话和消息快照。
+    const task = (_saveLock ?? Promise.resolve()).catch(() => {}).then(() => saveSessionCmd(id, msgs)).then((s) => {
       const idx = sessions.value.findIndex((x) => x.id === s.meta.id)
       if (idx >= 0) sessions.value[idx] = s.meta
       else sessions.value.unshift(s.meta)
       sessions.value.sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))
-    }).finally(() => { _saveLock = null })
-    await _saveLock
+    })
+    _saveLock = task
+    try {
+      await task
+    } finally {
+      if (_saveLock === task) _saveLock = null
+    }
   }
 
   // —— 删除会话（若删除当前会话则切换到下一个/新建）——
   async function deleteSession(id: string) {
+    if (isLoading.value) return
     if (activeSessionId.value === id) clearRoute()
     await deleteSessionCmd(id)
     sessions.value = sessions.value.filter((x) => x.id !== id)

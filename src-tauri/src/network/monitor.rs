@@ -16,8 +16,6 @@ const PROBE_TIMEOUT_SECS: u64 = 5;
 
 /// 当前网络状态（进程内缓存）
 static STATUS: Mutex<NetworkStatus> = Mutex::new(NetworkStatus::Unknown);
-/// 断网前的用户模式（恢复用）
-static PRE_OFFLINE_MODE: Mutex<Option<String>> = Mutex::new(None);
 /// 监测任务是否已启动（幂等）
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -46,8 +44,6 @@ pub fn spawn_monitor(app: AppHandle) {
                         NetworkStatus::Unknown => "unknown",
                     }
                 }));
-                // 断网 → 切换脚本模式；联网 → 恢复
-                apply_mode_switch(new_status);
             }
             tokio::time::sleep(std::time::Duration::from_secs(MONITOR_INTERVAL_SECS)).await;
         }
@@ -56,6 +52,26 @@ pub fn spawn_monitor(app: AppHandle) {
 
 /// 探测连通性：优先 reqwest HEAD 百度（国内可用），失败则 ping 8.8.8.8
 async fn probe() -> NetworkStatus {
+    // 公网探测失败时，用户配置的 API 仍可能可达。
+    let cfg = config_store::get_config();
+    if cfg.model_mode == "api" {
+        let targets: Vec<_> = cfg.api_base_url.iter()
+            .chain(cfg.models.iter().filter(|slot| slot.enabled).filter_map(|slot| slot.base_url.as_ref()))
+            .filter(|url| !url.trim().is_empty())
+            .collect();
+        if let Ok(client) = crate::engine::net::finish_client(
+            crate::engine::net::client_builder(&cfg)
+                .timeout(std::time::Duration::from_secs(PROBE_TIMEOUT_SECS))
+                .redirect(reqwest::redirect::Policy::none())
+        ) {
+            let results = futures_util::future::join_all(
+                targets.into_iter().map(|url| client.head(url.trim()).send())
+            ).await;
+            if results.iter().any(|result| result.is_ok()) {
+                return NetworkStatus::Online;
+            }
+        }
+    }
     // 方式 2：HEAD 请求（国内环境用百度）
     if reqwest_ok("https://www.baidu.com").await {
         return NetworkStatus::Online;
@@ -101,48 +117,59 @@ async fn ping_ok(host: &str) -> bool {
     }
 }
 
-/// 断网切换脚本模式 / 联网恢复用户模式
-fn apply_mode_switch(status: NetworkStatus) {
-    match status {
-        NetworkStatus::Offline => {
-            let cfg = config_store::get_config();
-            // 已锁定为脚本模式则跳过（防重复）
-            if cfg.model_mode != "script" {
-                *PRE_OFFLINE_MODE.lock().unwrap() = Some(cfg.model_mode.clone());
-                let mut updates = std::collections::HashMap::new();
-                updates.insert(
-                    "model_mode".to_string(),
-                    serde_json::Value::String("script".into()),
-                );
-                if let Err(e) = config_store::update(&updates) {
-                    log::warn!("[network] 切换脚本模式失败：{e}");
-                } else {
-                    log::info!("[network] 断网，已自动切换至脚本模式");
-                }
+/// 网络状态只影响当前请求的选择，用户配置始终保留。
+pub fn effective_model_mode(cfg: &crate::types::AppConfig) -> &str {
+    mode_for_status(cfg, get_network_status())
+}
+
+fn mode_for_status(cfg: &crate::types::AppConfig, status: NetworkStatus) -> &str {
+    // 本机或局域网 API 仍可能在公网探测失败时正常使用。
+    let addresses = cfg.api_base_url.iter()
+        .chain(cfg.models.iter().filter(|slot| slot.enabled).filter_map(|slot| slot.base_url.as_ref()))
+        .filter(|address| !address.trim().is_empty());
+    let mut has_address = false;
+    let mut has_local = false;
+    for address in addresses {
+        has_address = true;
+        if let Ok(url) = reqwest::Url::parse(address.trim()) {
+            if let Some(host) = url.host_str() {
+                has_local |= host.eq_ignore_ascii_case("localhost") || host.ends_with(".local")
+                    || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| {
+                        match ip {
+                            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+                            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+                        }
+                    });
             }
         }
-        NetworkStatus::Online => {
-            let mut lock = PRE_OFFLINE_MODE.lock().unwrap();
-            if let Some(mode) = lock.take() {
-                let mut updates = std::collections::HashMap::new();
-                updates.insert(
-                    "model_mode".to_string(),
-                    serde_json::Value::String(mode.clone()),
-                );
-                if let Err(e) = config_store::update(&updates) {
-                    log::warn!("[network] 恢复模式 {mode} 失败：{e}");
-                } else {
-                    log::info!("[network] 联网恢复，已切回 {mode} 模式");
-                }
-            }
-        }
-        NetworkStatus::Unknown => {}
+    }
+    if cfg.model_mode == "api" && status == NetworkStatus::Offline && has_address && !has_local {
+        "script"
+    } else {
+        &cfg.model_mode
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_fallback_preserves_configured_mode_and_local_services() {
+        let mut cfg = crate::config::defaults::default_config();
+        cfg.model_mode = "api".into();
+        cfg.api_base_url = Some("https://api.example.com".into());
+        cfg.models.clear();
+        assert_eq!(mode_for_status(&cfg, NetworkStatus::Offline), "script");
+        assert_eq!(cfg.model_mode, "api");
+        assert_eq!(mode_for_status(&cfg, NetworkStatus::Online), "api");
+        for url in ["http://127.0.0.1:1234/v1", "http://192.168.1.2/v1", "http://[::1]:1234/v1"] {
+            cfg.api_base_url = Some(url.into());
+            assert_eq!(mode_for_status(&cfg, NetworkStatus::Offline), "api");
+        }
+        cfg.model_mode = "local".into();
+        assert_eq!(mode_for_status(&cfg, NetworkStatus::Offline), "local");
+    }
 
     #[test]
     fn status_starts_unknown() {

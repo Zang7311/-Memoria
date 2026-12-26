@@ -18,12 +18,20 @@ import {
   pullModel,
   scanModelFiles,
   setOllamaModelsPath,
+  startOllama,
   type ModelCandidate,
 } from '../../utils/tauri'
+import type { DetectOllamaResponse } from '../../types'
 import { ensureSettingsLoaded } from './shared'
 
+const props = withDefaults(defineProps<{ section?: 'chat' | 'memory' }>(), { section: 'chat' })
+
 // ==================== Ollama（一键本地部署） ====================
-const ollama = ref<{ installed: boolean; models: string[] }>({ installed: false, models: [] })
+const emptyOllama = (): DetectOllamaResponse => ({ installed: false, running: false, cli_available: false, models: [] })
+const ollama = ref<DetectOllamaResponse>(emptyOllama())
+const starting = ref(false)
+const detecting = ref(false)
+const detectError = ref('')
 const ollamaChecked = ref(false)
 const pullModelName = ref('qwen2.5:3b')
 const localAiMsg = ref('')
@@ -36,13 +44,36 @@ const vramText = computed(() =>
 )
 
 async function detectLocalAI() {
+  if (detecting.value) return
+  detecting.value = true
+  detectError.value = ''
   try {
     ollama.value = await detectOllama()
-  } catch {
-    ollama.value = { installed: false, models: [] }
+  } catch (e) {
+    ollama.value = emptyOllama()
+    detectError.value = `检测失败：${e}`
+  } finally {
+    ollamaChecked.value = true
+    detecting.value = false
   }
-  ollamaChecked.value = true
   await detectVramOnly()
+}
+async function doStartOllama() {
+  starting.value = true
+  detectError.value = ''
+  try {
+    await startOllama()
+    for (let i = 0; i < 8; i++) {
+      await new Promise(resolve => setTimeout(resolve, 750))
+      ollama.value = await detectOllama()
+      if (ollama.value.running) return
+    }
+    detectError.value = '启动后仍无法连接，请检查 Ollama 是否正常运行。'
+  } catch (e) {
+    detectError.value = `启动失败：${e}`
+  } finally {
+    starting.value = false
+  }
 }
 async function detectVramOnly() {
   try {
@@ -143,55 +174,55 @@ async function doInstallVectorModel(path: string) {
 
 onMounted(async () => {
   await ensureSettingsLoaded()
-  await detectLocalAI()
-  await checkVectorModel()
+  if (props.section === 'chat') await detectLocalAI()
+  else await checkVectorModel()
 })
 </script>
 
 <template>
-  <AppCard title="一键本地部署 AI（Ollama）">
+  <AppCard v-if="props.section === 'chat'" title="本地 AI（Ollama）">
     <div class="status-line">
       <AppStatusDot
-        :state="!ollamaChecked ? 'idle' : ollama.installed ? 'ok' : 'err'"
-        :text="
-          !ollamaChecked ? '检测中…' : ollama.installed ? `Ollama 已安装（${ollama.models.length} 个模型）` : '未检测到 Ollama，需先安装'
-        "
+        :state="!ollamaChecked ? 'idle' : ollama.running ? 'ok' : 'warn'"
+        :text="!ollamaChecked ? '检测中…' : ollama.running
+          ? 'Ollama 服务运行中（' + ollama.models.length + ' 个模型）'
+          : ollama.installed ? '已安装，服务未运行' : '未找到 Ollama'"
       />
-      <span class="spacer" />
-      <AppButton v-if="ollamaChecked" size="sm" @click="detectLocalAI">重新检测</AppButton>
     </div>
-
-    <template v-if="ollamaChecked && ollama.installed">
+    <div class="row actions">
+      <AppButton v-if="ollama.installed && !ollama.running" variant="primary" :disabled="starting" @click="doStartOllama">
+        {{ starting ? '启动中…' : '启动 Ollama' }}
+      </AppButton>
+      <AppButton v-if="ollamaChecked && !ollama.installed && !detectError" variant="primary" @click="openOllamaSite">打开 Ollama 官网下载</AppButton>
+      <AppButton :disabled="detecting || starting" @click="detectLocalAI">{{ detecting ? '检测中…' : '重新检测' }}</AppButton>
+    </div>
+    <p v-if="detectError" class="note">{{ detectError }}</p>
+    <p v-if="ollamaChecked && !ollama.installed && !detectError" class="muted">
+      安装 Ollama 后重新检测。也可手动启动服务后再检测。
+    </p>
+    <template v-if="ollamaChecked && ollama.running">
       <p v-if="ollama.models.length" class="muted">已装模型：{{ ollama.models.join('、') }}</p>
-      <p v-else class="muted">还没有模型，拉一个开始用：</p>
+      <p v-else class="muted">服务已启动，尚未安装模型。</p>
       <p v-if="gpuVram.length" class="muted">显卡：{{ vramText }}</p>
-      <AppField label="要拉取的模型" hint="推荐 qwen2.5:3b（轻量）或 qwen2.5:7b（均衡）。">
+      <AppField v-if="ollama.cli_available" label="要拉取的模型" hint="推荐 qwen2.5:3b（轻量）或 qwen2.5:7b（均衡）。">
         <div class="row">
           <AppInput v-model="pullModelName" placeholder="qwen2.5:3b" />
-          <AppButton variant="primary" @click="doPullModel">一键拉取模型</AppButton>
+          <AppButton variant="primary" @click="doPullModel">拉取模型</AppButton>
         </div>
       </AppField>
+      <p v-else class="muted">服务可用，未找到本机命令行程序。请通过 Ollama 安装模型。</p>
       <p v-if="localAiMsg" class="note">{{ localAiMsg }}</p>
-      <AppField label="模型存储路径" hint="可选，例如 D:\ollama-models；保存后写入 OLLAMA_MODELS 用户环境变量。">
+      <AppField label="模型存储路径" hint="可选，保存后写入 OLLAMA_MODELS 用户环境变量，重启 Ollama 后生效。">
         <div class="row">
-          <AppInput v-model="modelsPath" placeholder="模型存储路径（可选，如 D:\ollama-models）" />
+          <AppInput v-model="modelsPath" placeholder="例如 D:\ollama-models" />
           <AppButton @click="doSaveModelsPath">保存路径</AppButton>
         </div>
       </AppField>
       <p v-if="pathMsg" class="note">{{ pathMsg }}</p>
     </template>
-
-    <template v-else-if="ollamaChecked && !ollama.installed">
-      <div class="row">
-        <AppButton variant="primary" @click="openOllamaSite">打开 Ollama 官网下载</AppButton>
-      </div>
-      <p class="muted">
-        安装 Ollama 后回到本页点「重新检测」，再一键拉取模型。推荐 qwen2.5:3b（轻量）或 qwen2.5:7b（均衡）。
-      </p>
-    </template>
   </AppCard>
 
-  <AppCard title="离线语义检索模型（bge）" hint="约 91MB">
+  <AppCard v-if="props.section === 'memory'" title="离线语义检索模型（bge）" hint="约 91MB">
     <p class="muted">
       离线模式下让「铃」更聪明地选回复（语义匹配，比关键词更懂你）。模型约 91MB，完整版内置；轻量版可一键检索安装。
     </p>

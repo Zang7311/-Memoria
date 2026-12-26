@@ -23,9 +23,27 @@ export const PET_LINES = {
 
 export type PetLineKind = keyof typeof PET_LINES
 
+const PERSONA_LINES: Record<string, Partial<Record<PetLineKind, readonly string[]>>> = {
+  chuunibyou: {
+    poke: ['被选中的人，找本座有事吗？', '这股魔力，是你吗？'],
+    pat: ['哼，这份魔力还不错。', '本座认可你的手法。'],
+    sleep: ['力量暂时耗尽，容我休息片刻。'],
+  },
+  healing: {
+    poke: ['我在呢，慢慢说。', '今天还好吗？'],
+    pat: ['好温柔呀，谢谢你。', '安心多了呢。'],
+    sleep: ['有一点困了，先休息一下。'],
+  },
+  lewd: {
+    poke: ['嘿嘿，想找我玩吗？', '我在这儿呀。'],
+    pat: ['再摸一下嘛，嘿嘿。'],
+    sleep: ['困啦，我先眯一会儿。'],
+  },
+}
+
 /** 从对应池里随机取一句；random 可注入便于测试 */
-export function pickPetLine(kind: PetLineKind, random: () => number = Math.random): string {
-  const pool = PET_LINES[kind]
+export function pickPetLine(kind: PetLineKind, random: () => number = Math.random, persona = 'daily'): string {
+  const pool = PERSONA_LINES[persona]?.[kind] ?? PET_LINES[kind]
   if (!pool.length) return ''
   const index = Math.min(pool.length - 1, Math.floor(random() * pool.length))
   return pool[index]
@@ -37,8 +55,8 @@ export function isLateNight(hour: number): boolean {
 }
 
 /** 自言自语时按时间挑台词池：深夜说贴心话，白天说日常话 */
-export function pickChatterLine(hour: number, random: () => number = Math.random): string {
-  return pickPetLine(isLateNight(hour) ? 'night' : 'chatter', random)
+export function pickChatterLine(hour: number, random: () => number = Math.random, persona = 'daily'): string {
+  return pickPetLine(isLateNight(hour) ? 'night' : 'chatter', random, persona)
 }
 
 /** 待机小动作间隔：18~45 秒 */

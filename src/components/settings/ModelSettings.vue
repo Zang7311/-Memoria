@@ -8,13 +8,13 @@ import AppCard from '../ui/AppCard.vue'
 import AppField from '../ui/AppField.vue'
 import AppInput from '../ui/AppInput.vue'
 import AppSwitch from '../ui/AppSwitch.vue'
-import TheIcon from '../TheIcon.vue'
+import AppTabs from '../ui/AppTabs.vue'
 import LocalAiSettings from './LocalAiSettings.vue'
-import VaultSettings from './VaultSettings.vue'
 import { useSettingStore } from '../../stores/settingStore'
 import { toastErr, toastOk } from '../../utils/toast'
-import { networkDiagnostic, testApiConnection } from '../../utils/tauri'
+import { testApiConnection } from '../../utils/tauri'
 import { ensureSettingsLoaded } from './shared'
+import { registerSettingsDraft } from './drafts'
 
 const setting = useSettingStore()
 
@@ -32,68 +32,44 @@ interface ModelDraft {
 }
 const modelSlots = ref<ModelDraft[]>([])
 const savingModels = ref(false)
+const modelBaseline = ref('')
+const modelReady = ref(false)
+function modelSnapshot() {
+  return JSON.stringify({
+    mode: modelMode.value, url: apiBaseUrl.value, router: aiRouter.value,
+    slots: modelSlots.value.map(({ id, name, base_url, roles, enabled }) => ({ id, name, base_url, roles, enabled })),
+  })
+}
+const modelDirty = computed(() => modelReady.value && (modelSnapshot() !== modelBaseline.value ||
+  modelSlots.value.some(slot => !!slot.keyInput) || !!apiKeyInput.value))
+
 const aiRouter = ref(false)
 const apiKeyInput = ref('')
-const depth = ref(2)
 
-// 思考档位人话标签（P1：深度 1-4 → 快速/平衡/深入/认真思考）
-const DEPTH_LABEL: Record<number, string> = {
-  1: '快速',
-  2: '平衡',
-  3: '深入',
-  4: '认真思考',
-}
 const ROLE_OPTIONS = [
   { id: 'main', label: '主力' },
   { id: 'cheap', label: '便宜' },
   { id: 'vision', label: '视觉' },
 ] as const
 
-// 快速选择（P1：人话分层，一键填入推荐配置）
-function pickQuick(kind: 'deepseek' | 'openai' | 'local' | 'script') {
-  if (kind === 'deepseek') {
-    modelMode.value = 'api'
-    apiBaseUrl.value = 'https://api.deepseek.com'
-    setMainModel('deepseek-chat')
-  } else if (kind === 'openai') {
-    modelMode.value = 'api'
-    if (!apiBaseUrl.value) apiBaseUrl.value = 'https://api.openai.com/v1'
-    if (!modelSlots.value.some((slot) => slot.roles.includes('main') && slot.name.trim())) setMainModel('gpt-4o-mini')
-  } else if (kind === 'local') {
-    modelMode.value = 'local'
-  } else {
-    modelMode.value = 'script'
+const modeOptions = [
+  { id: 'script', label: '离线回复' },
+  { id: 'api', label: '云端 API' },
+  { id: 'local', label: '本地 AI' },
+]
+function selectMode(id: string) {
+  if (id === 'script' || id === 'api' || id === 'local') {
+    modelMode.value = id
+    testOk.value = false
+    testMsg.value = ''
   }
-  // 选完运行方式后把标记位清掉，避免向导一直停在旧状态
-  testOk.value = false
 }
-
-const quickCards = computed(() => [
-  {
-    id: 'deepseek' as const,
-    icon: 'network',
-    label: 'DeepSeek',
-    tag: '推荐',
-    desc: '云端智能，性价比高，中文好',
-    active: modelMode.value === 'api' && apiBaseUrl.value.includes('deepseek'),
-  },
-  {
-    id: 'local' as const,
-    icon: 'monitor',
-    label: '本地 AI',
-    tag: '',
-    desc: '模型跑在自己电脑，离线可用',
-    active: modelMode.value === 'local',
-  },
-  {
-    id: 'script' as const,
-    icon: 'power',
-    label: '离线模式',
-    tag: '',
-    desc: '零配置，内置回复库，即开即用',
-    active: modelMode.value === 'script',
-  },
-])
+function useDeepSeekPreset() {
+  apiBaseUrl.value = 'https://api.deepseek.com'
+  setMainModel('deepseek-chat')
+  testOk.value = false
+  testMsg.value = ''
+}
 
 // 常见 OpenAI 兼容模型预设（可下拉选择，也可手填自定义）
 const MODEL_PRESETS = [
@@ -152,12 +128,12 @@ async function saveModel(): Promise<boolean> {
         enabled: slot.enabled,
       })),
       ai_router: aiRouter.value,
-      depth: depth.value,
     })
     modelSlots.value.forEach((slot, index) => {
       slot.id = setting.models[index].id
       slot.has_api_key = setting.models[index].has_api_key
     })
+    modelBaseline.value = modelSnapshot()
     toastOk('模型设置已保存')
     return true
   } catch {
@@ -193,40 +169,6 @@ async function saveApiKey() {
   }
 }
 
-// ==================== 网络与代理 ====================
-const proxyEnabled = ref(false)
-const proxyUrl = ref('')
-const networkMsg = ref('')
-const savingNetwork = ref(false)
-const diagnosingNetwork = ref(false)
-
-async function saveNetwork(): Promise<boolean> {
-  savingNetwork.value = true
-  try {
-    await setting.update({ proxy_enabled: proxyEnabled.value, proxy_url: proxyUrl.value.trim() || null })
-    networkMsg.value = '网络设置已保存'
-    return true
-  } catch {
-    networkMsg.value = '网络设置保存失败，请重试'
-    return false
-  } finally {
-    savingNetwork.value = false
-  }
-}
-
-async function diagnoseNetwork() {
-  diagnosingNetwork.value = true
-  try {
-    if (!(await saveNetwork())) return
-    networkMsg.value = '正在诊断网络…'
-    networkMsg.value = await networkDiagnostic()
-  } catch {
-    networkMsg.value = '网络诊断失败，请检查网络设置后重试'
-  } finally {
-    diagnosingNetwork.value = false
-  }
-}
-
 // ==================== 测试连接 ====================
 const testMsg = ref('')
 const testing = ref(false)
@@ -243,13 +185,6 @@ async function testConnection() {
   testing.value = true
   testMsg.value = '正在测试连接…'
   try {
-    const networkChanged =
-      proxyEnabled.value !== (setting.proxyEnabled ?? false) ||
-      (proxyUrl.value.trim() || null) !== (setting.proxyUrl ?? null)
-    if (networkChanged && !(await saveNetwork())) {
-      testMsg.value = '网络设置保存失败，请重试'
-      return
-    }
     const keyInput = main?.keyInput.trim() || (main?.has_api_key ? '' : apiKeyInput.value.trim())
     const res = await testApiConnection(baseUrl, keyInput, main?.id || undefined)
     testMsg.value = res.message
@@ -265,8 +200,6 @@ async function testConnection() {
 function syncFromStore() {
   modelMode.value = setting.modelMode
   apiBaseUrl.value = setting.apiBaseUrl ?? ''
-  proxyEnabled.value = setting.proxyEnabled ?? false
-  proxyUrl.value = setting.proxyUrl ?? ''
   modelSlots.value = setting.models.map((slot) => ({
     id: slot.id,
     name: slot.name,
@@ -277,110 +210,48 @@ function syncFromStore() {
     keyInput: '',
   }))
   aiRouter.value = setting.aiRouter
-  depth.value = setting.depth
+  modelBaseline.value = modelSnapshot()
 }
+
+registerSettingsDraft('模型', {
+  dirty: modelDirty,
+  async save() {
+    if (!(await saveModel())) return false
+    for (let i = 0; i < modelSlots.value.length; i++) {
+      if (modelSlots.value[i].keyInput) {
+        await saveSlotKey(i)
+        if (modelSlots.value[i].keyInput) return false
+      }
+    }
+    if (apiKeyInput.value) {
+      await saveApiKey()
+      if (apiKeyInput.value) return false
+    }
+    return true
+  },
+})
 
 onMounted(async () => {
   await ensureSettingsLoaded()
   syncFromStore()
+  modelReady.value = true
 })
 </script>
 
 <template>
   <div class="page">
-    <!-- 快速接入向导（3 步） -->
-    <AppCard title="快速接入向导">
-      <div class="steps">
-        <span class="step" :class="{ on: modelMode !== 'script' }">1 选运行模式</span>
-        <span class="step-arrow">→</span>
-        <span class="step" :class="{ on: modelMode === 'api' && !!apiBaseUrl }">2 填地址与模型</span>
-        <span class="step-arrow">→</span>
-        <span class="step" :class="{ on: testOk }">3 测试连接</span>
-      </div>
-      <p class="muted">
-        {{
-          modelMode === 'script'
-            ? '当前：脚本模式（开箱即用，预设回复库，无需联网）'
-            : modelMode === 'api'
-              ? '当前：API 模式（接入 OpenAI 兼容大模型，如 DeepSeek / Qwen / GPT）'
-              : '当前：本地模式（需自行安装 Ollama 并下载模型）'
-        }}
-      </p>
-    </AppCard>
-
-    <!-- 快速选择（P1：人话分层，点卡片自动填推荐配置） -->
-    <AppCard title="选择铃的运行方式">
-      <div class="qm-grid">
-        <button
-          v-for="card in quickCards"
-          :key="card.id"
-          type="button"
-          class="qm"
-          :class="{ on: card.active }"
-          @click="pickQuick(card.id)"
-        >
-          <TheIcon :name="card.icon" :size="18" class="qm-icon" />
-          <span class="qm-name">
-            {{ card.label }}
-            <span v-if="card.tag" class="qm-tag">{{ card.tag }}</span>
-          </span>
-          <span class="qm-desc">{{ card.desc }}</span>
-        </button>
-      </div>
-      <p class="muted">点击卡片会自动切换模式并填入推荐配置；下方「运行模式」可手调高级参数。</p>
-      <p class="muted">
-        OpenAI 兼容：支持任意 OpenAI 兼容服务（中转站 / Qwen / 混元等）。在下方「运行模式」填 API 地址即可；DeepSeek
-        卡片已填好官方示例，无需联网的海外 OpenAI 官方（需翻墙 + 付费 key）不做默认推荐。
-      </p>
-    </AppCard>
-
-    <!-- 网络 -->
-    <AppCard title="网络">
-      <fieldset class="flat" :disabled="savingNetwork || diagnosingNetwork || testing">
-        <AppSwitch
-          v-model="proxyEnabled"
-          label="使用代理"
-          hint="默认关闭：国内 API 直连；要用国外 API 时才需要开。"
-        />
-        <AppField
-          label="代理地址"
-          hint="Clash / FlClash 之类的本地代理一般就是 http://127.0.0.1:7890。默认直连，完全忽略系统代理。"
-        >
-          <AppInput
-            v-model="proxyUrl"
-            :disabled="!proxyEnabled"
-            placeholder="http://127.0.0.1:7890"
-            autocomplete="off"
-          />
-        </AppField>
-        <div class="row">
-          <AppButton variant="primary" :disabled="savingNetwork" @click="saveNetwork">保存网络设置</AppButton>
-          <AppButton :disabled="diagnosingNetwork" @click="diagnoseNetwork">网络诊断</AppButton>
-        </div>
-      </fieldset>
-      <p v-if="networkMsg" class="note">{{ networkMsg }}</p>
-    </AppCard>
-
-    <!-- 运行模式（高级参数） -->
-    <AppCard title="运行模式" hint="高级参数">
-      <div class="row">
-        <button
-          type="button"
-          class="chip lg"
-          :class="{ on: modelMode === 'script' }"
-          @click="modelMode = 'script'"
-        >
-          离线
-        </button>
-        <button type="button" class="chip lg" :class="{ on: modelMode === 'api' }" @click="modelMode = 'api'">
-          云端
-        </button>
-        <button type="button" class="chip lg" :class="{ on: modelMode === 'local' }" @click="modelMode = 'local'">
-          本地 AI
-        </button>
-      </div>
+    <AppCard title="运行方式">
+      <AppTabs :items="modeOptions" :model-value="modelMode" @update:model-value="selectMode" />
+      <p class="muted">{{
+        modelMode === 'script' ? '使用内置回复库，无需联网。'
+          : modelMode === 'api' ? '连接 OpenAI 兼容服务。'
+          : '使用本机 Ollama 服务。'
+      }}</p>
 
       <template v-if="modelMode === 'api'">
+        <div class="preset-actions">
+          <AppButton size="sm" @click="useDeepSeekPreset">填入 DeepSeek 示例</AppButton>
+        </div>
         <div class="block-head">
           <span class="block-title">模型列表</span>
           <AppButton size="sm" :disabled="savingModels" @click="addModel">添加模型</AppButton>
@@ -461,35 +332,26 @@ onMounted(async () => {
           label="用 AI 判断难度"
           hint="需要主力与便宜槽位的 id、模型名均不同且类型相同；便宜槽位轮询使用自己的地址和密钥。失败时回退本地判断。"
         />
-        <div class="row">
+        <div class="connection-actions">
           <AppButton :disabled="testing" @click="testConnection">{{ testing ? '测试中…' : '测试连接' }}</AppButton>
         </div>
         <p v-if="testMsg" class="note">{{ testMsg }}</p>
       </template>
 
-      <template v-if="modelMode !== 'script'">
-        <AppField label="回复速度" hint="只影响铃思考的深入程度，不改模型本身。">
-          <input v-model.number="depth" class="range" type="range" min="1" max="4" step="1" />
-          <div class="depth-labels">
-            <span>快速</span><span>平衡</span><span>深入</span><span>认真思考</span>
-          </div>
-          <p class="status-line">当前：{{ DEPTH_LABEL[depth] || depth }}</p>
-        </AppField>
-        <div class="row">
-          <AppButton variant="primary" :disabled="savingModels" @click="saveModel">保存模型设置</AppButton>
-        </div>
-      </template>
     </AppCard>
+    <LocalAiSettings v-if="modelMode === 'local'" section="chat" />
 
-    <!-- 一键本地部署 AI + 离线语义检索模型 -->
-    <LocalAiSettings />
-
-    <!-- 主密码与加密 -->
-    <VaultSettings />
   </div>
 </template>
 
 <style scoped>
+.preset-actions, .connection-actions {
+  margin-top: var(--ui-sp-4);
+}
+.connection-actions {
+  padding-top: var(--ui-sp-3);
+  border-top: 1px solid var(--ui-border);
+}
 .page {
   display: flex;
   flex-direction: column;
@@ -550,80 +412,6 @@ onMounted(async () => {
 .flat:disabled,
 .slot:disabled {
   opacity: 0.6;
-}
-/* —— 步骤条 —— */
-.steps {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--ui-sp-2);
-  margin-bottom: var(--ui-sp-2);
-}
-.step {
-  padding: var(--ui-sp-1) var(--ui-sp-3);
-  border-radius: var(--ui-r-pill);
-  background: var(--ui-hover);
-  color: var(--ui-text-3);
-  font-size: var(--ui-fs-11);
-}
-.step.on {
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-}
-.step-arrow {
-  color: var(--ui-text-3);
-  font-size: var(--ui-fs-11);
-}
-/* —— 运行方式卡片 —— */
-.qm-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ui-sp-2);
-}
-.qm {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--ui-sp-1);
-  padding: var(--ui-sp-3);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-r-md);
-  background: var(--ui-raised);
-  color: var(--ui-text);
-  text-align: left;
-  transition: border-color var(--ui-dur-1) var(--ui-ease), background var(--ui-dur-1) var(--ui-ease);
-}
-.qm:hover {
-  border-color: var(--ui-border-strong);
-  background: var(--ui-hover);
-}
-.qm.on {
-  border-color: var(--ui-accent-line);
-  background: var(--ui-accent-soft);
-}
-.qm-icon {
-  color: var(--ui-accent);
-}
-.qm-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ui-sp-1);
-  font-size: var(--ui-fs-13);
-  font-weight: 600;
-}
-.qm-tag {
-  padding: 0 var(--ui-sp-1);
-  border-radius: var(--ui-r-pill);
-  background: var(--ui-accent);
-  color: var(--ui-bg);
-  font-size: var(--ui-fs-11);
-  font-weight: 600;
-  line-height: 16px;
-}
-.qm-desc {
-  font-size: var(--ui-fs-11);
-  line-height: var(--ui-line);
-  color: var(--ui-text-3);
 }
 /* —— 块标题 —— */
 .block-head {

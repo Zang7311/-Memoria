@@ -1,7 +1,7 @@
 <!-- 《铃·记忆体》根组件：按窗口 label 分发渲染
      main → 主布局 / floating-ball → 悬浮球 / bubble → 气泡弹窗 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import MainLayout from './views/MainLayout.vue'
 import FloatingBall from './components/FloatingBall.vue'
 import Bubble from './components/Bubble.vue'
@@ -18,6 +18,13 @@ import { listen } from '@tauri-apps/api/event'
 const setting = useSettingStore()
 const milestone = useMilestoneStore()
 const theme = computed(() => setting.theme || 'dark')
+watch([theme, () => setting.loaded], ([value, loaded]) => {
+  if (!loaded) return
+  try {
+    const win = getCurrentWindow()
+    if (win.label === 'main') void win.setTheme(value === 'light' ? 'light' : 'dark').catch(() => {})
+  } catch { /* 浏览器预览没有原生窗口 */ }
+}, { immediate: true })
 // 外观自定义：把用户自定值映射为 CSS 变量（覆盖主题色/背景/圆角，仅添加已设置的）
 const customStyle = computed<Record<string, string>>(() => {
   const s: Record<string, string> = {}

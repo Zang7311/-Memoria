@@ -41,16 +41,20 @@ function makeSettings(overrides = {}) {
     async saveApiKey(plain) { calls.push({ command: 'global-key', plain }) },
     ...overrides,
   }
-  const page = load('src/views/SettingView.vue', {
+  const page = load('src/components/settings/ModelSettings.vue', {
     vue: { ...vue, onMounted() {} },
-    '../stores/settingStore': { useSettingStore: () => store },
-    '../stores/milestoneStore': { useMilestoneStore: () => ({}) },
-    '../types': { MODEL_MODE_LABEL: {} },
-    '../utils/tauri': { async testApiConnection(base, key, slotId) {
+    '../../stores/settingStore': { useSettingStore: () => store },
+    '../../utils/toast': {
+      toastErr(message) { calls.push({ command: 'error', message }) },
+      toastOk() {},
+    },
+    '../../utils/tauri': { async testApiConnection(base, key, slotId) {
       calls.push({ command: 'test', base, key, slotId })
       return { success: true, message: '连接成功' }
     } },
-  }, '\nexport { modelSlots, modelMode, apiBaseUrl, apiKeyInput, generalMsg, testMsg, addModel, saveModel, saveSlotKey, saveApiKey, testConnection, syncFromStore, pickQuick }')
+    './shared': { async ensureSettingsLoaded() {} },
+    './drafts': { registerSettingsDraft() {} },
+  }, '\nexport { modelSlots, modelMode, apiBaseUrl, apiKeyInput, testMsg, addModel, saveModel, saveSlotKey, saveApiKey, testConnection, syncFromStore }')
   page.syncFromStore()
   return { page, store, calls }
 }
@@ -71,14 +75,14 @@ test('saving requires an enabled main model and populated names', async () => {
   const { page, calls } = makeSettings()
   page.modelSlots.value[0].roles = ['cheap']
   assert.equal(await page.saveModel(), false)
-  assert.match(page.generalMsg.value, /主力/)
+  assert.match(calls[0].message, /主力/)
   page.modelSlots.value[0].roles = ['main']
   page.modelSlots.value[0].enabled = false
   assert.equal(await page.saveModel(), false)
   page.modelSlots.value[0].enabled = true
   page.modelSlots.value[0].name = ' '
   assert.equal(await page.saveModel(), false)
-  assert.equal(calls.length, 0)
+  assert.equal(calls.filter(call => call.command === 'update').length, 0)
 })
 
 test('metadata saves include all model properties but never key drafts', async () => {
@@ -109,11 +113,11 @@ test('new slot keys first persist metadata, then use the assigned ID, and clear 
 })
 
 test('failed key saves keep the draft and never echo backend secrets', async () => {
-  const { page } = makeSettings({ async saveSlotKey() { throw new Error('slot-secret') } })
+  const { page, calls } = makeSettings({ async saveSlotKey() { throw new Error('slot-secret') } })
   page.modelSlots.value[0].keyInput = 'slot-secret'
   await page.saveSlotKey(0)
   assert.equal(page.modelSlots.value[0].keyInput, 'slot-secret')
-  assert.equal(page.generalMsg.value.includes('slot-secret'), false)
+  assert.equal(JSON.stringify(calls).includes('slot-secret'), false)
 })
 
 test('global keys are saved separately and inputs clear after success', async () => {
@@ -139,6 +143,7 @@ test('setting store reloads slot flags after separate key IPC without retaining 
   const cfg = { models: [{ id: 'main', name: 'selected-text', enabled: true, roles: ['main'], has_api_key: true }] }
   setActivePinia(createPinia())
   const { useSettingStore } = load('src/stores/settingStore.ts', {
+    '../styles/theme-defaults': { THEME_DEFAULT: {} },
     '../utils/tauri': {
       async saveModelSlotKey(slotId, plain) { calls.push({ slotId, plain }) },
       async getConfig() { return { config: cfg } },
@@ -161,4 +166,34 @@ test('IPC adapter sends slot IDs and keys only to their separate command', async
   })
   await api.saveModelSlotKey('slot', 'secret')
   assert.deepEqual(calls, [{ command: 'save_model_slot_key', payload: { slotId: 'slot', plain: 'secret' } }])
+})
+
+test('onboarding saves the API key before marking setup complete without a master password', async () => {
+  const calls = []
+  const store = {
+    models: [], hasMasterPassword: false, unlocked: false, hasApiKey: false,
+    async update(payload) {
+      calls.push(['update', payload])
+      if (payload.models) this.models = payload.models.map(slot => ({ ...slot, id: slot.id || 'main' }))
+    },
+    async saveSlotKey(id, key) { calls.push(['key', id, key]) },
+    async loadConfig() {},
+  }
+  const page = load('src/views/OnboardingView.vue', {
+    vue: { ...vue, onMounted() {} },
+    '../stores/settingStore': { useSettingStore: () => store },
+  }, '\nexport { step, dataPath, modelMode, apiBaseUrl, apiModel, apiKey, canNext, finish }')
+  page.step.value = 1
+  page.dataPath.value = 'C:/data'
+  page.modelMode.value = 'api'
+  page.apiBaseUrl.value = 'https://example.com/v1'
+  page.apiModel.value = 'example-model'
+  page.apiKey.value = 'test-secret'
+  assert.equal(page.canNext.value, true)
+  const previousWindow = globalThis.window
+  globalThis.window = { dispatchEvent() {} }
+  try { await page.finish() } finally { globalThis.window = previousWindow }
+  assert.deepEqual(calls[1], ['key', 'main', 'test-secret'])
+  assert.deepEqual(calls[2], ['update', { first_launch: false }])
+  assert.equal(JSON.stringify(calls[0]).includes('test-secret'), false)
 })
