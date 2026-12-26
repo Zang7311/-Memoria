@@ -20,6 +20,28 @@ use tauri::{AppHandle, Manager};
 /// 用户自己双击快捷方式启动的那只不归这里管 —— 桌宠自带单实例互斥量，不会出现两只。
 static PET_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
+/// 检查独立桌宠的单实例标记。调用前应先停止应用托管的进程。
+#[cfg(windows)]
+pub fn another_pet_running() -> bool {
+    use winapi::shared::winerror::ERROR_ACCESS_DENIED;
+    use winapi::um::errhandlingapi::GetLastError;
+    use winapi::um::handleapi::CloseHandle;
+    use winapi::um::synchapi::OpenMutexW;
+    use winapi::um::winnt::SYNCHRONIZE;
+    let name: Vec<u16> = "LingPetNative.SingleInstance".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if handle.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(handle);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn another_pet_running() -> bool { false }
+
 /// 设置页用的一小份状态（前端据此显示「已运行 / 未启动 / 找不到程序」）
 #[derive(Debug, Clone, Serialize)]
 pub struct NativePetStatus {
@@ -140,15 +162,14 @@ pub fn start(app: &AppHandle) -> Result<NativePetStatus, AppError> {
     let Some(exe) = locate_pet_exe(app) else {
         return Ok(NativePetStatus::not_found());
     };
-    {
-        let mut guard = PET_CHILD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(child) = guard.as_mut() {
-            if matches!(child.try_wait(), Ok(None)) {
-                return Ok(NativePetStatus::running(&exe, child.id()));
-            }
+    // 持锁覆盖检查和启动，避免两个入口同时拉起进程。
+    let mut guard = PET_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = guard.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok(NativePetStatus::running(&exe, child.id()));
         }
-        *guard = None;
     }
+    *guard = None;
 
     let data_dir = pet_data_dir();
     // 桌宠的诊断输出写文件：应用托管时不带控制台，出问题只能靠这个看
@@ -208,7 +229,6 @@ pub fn start(app: &AppHandle) -> Result<NativePetStatus, AppError> {
             Ok(status)
         }
         _ => {
-            let mut guard = PET_CHILD.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(child);
             log::info!("[native-pet] 已启动：{} (pid {pid})", exe.display());
             Ok(NativePetStatus::running(&exe, pid))
@@ -235,16 +255,6 @@ pub fn stop() -> NativePetStatus {
     }
 }
 
-/// 按配置开关对齐：开着就确保在跑，关着就确保停掉（应用启动 / 设置页切换都走它）
-pub fn sync_with_config(app: &AppHandle) -> Result<NativePetStatus, AppError> {
-    if config::store::get_config().native_pet_enabled {
-        start(app)
-    } else {
-        stop();
-        Ok(status(app))
-    }
-}
-
 /// 应用退出时收尸（被强杀时靠桌宠自己的父进程看门狗）
 pub fn shutdown() {
     let mut guard = PET_CHILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -265,14 +275,15 @@ pub fn native_pet_status(app: AppHandle) -> NativePetStatus {
 /// 按配置开关启动/停止（设置页开关改完配置后调用）
 #[tauri::command]
 pub fn native_pet_sync(app: AppHandle) -> Result<NativePetStatus, AppError> {
-    sync_with_config(&app)
+    crate::desktop::pet_manager::reconcile(&app)?;
+    Ok(status(&app))
 }
 
 /// 重启桌宠（换模型 / 卡住时用）
 #[tauri::command]
 pub fn native_pet_restart(app: AppHandle) -> Result<NativePetStatus, AppError> {
-    stop();
-    start(&app)
+    crate::desktop::pet_manager::restart_native(&app)?;
+    Ok(status(&app))
 }
 
 #[cfg(test)]

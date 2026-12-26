@@ -11,14 +11,15 @@ import {
   getMonitorRules,
   listToolboxItems,
   saveToolboxItem,
-  setFloatingBallVisibility as invokeSetFloatingBallVisibility,
+  getPetVisibility,
+  togglePetVisibility as invokeTogglePetVisibility,
   toggleMonitoring as invokeToggleMonitoring,
   updateMonitorRule as invokeUpdateMonitorRule,
 } from '../utils/tauri'
 
 export const useDesktopStore = defineStore('desktop', () => {
   // —— 悬浮球 ——
-  const floatingBallVisible = ref(false)
+  const petVisible = ref(false)
 
   // —— 工具箱 ——
   const toolboxItems = ref<ToolboxItem[]>([])
@@ -33,9 +34,12 @@ export const useDesktopStore = defineStore('desktop', () => {
 
   // ==================== 悬浮球 ====================
 
-  async function setFloatingBallVisibility(visible: boolean): Promise<void> {
-    floatingBallVisible.value = visible
-    await invokeSetFloatingBallVisibility(visible)
+  async function refreshPetVisibility(): Promise<void> {
+    petVisible.value = await getPetVisibility()
+  }
+
+  async function togglePetVisibility(): Promise<void> {
+    petVisible.value = await invokeTogglePetVisibility()
   }
 
   // ==================== 工具箱 ====================
@@ -138,8 +142,9 @@ export const useDesktopStore = defineStore('desktop', () => {
 
   return {
     // 悬浮球
-    floatingBallVisible,
-    setFloatingBallVisibility,
+    petVisible,
+    refreshPetVisibility,
+    togglePetVisibility,
     // 工具箱
     toolboxItems,
     toolboxLoading,

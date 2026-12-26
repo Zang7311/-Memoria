@@ -75,7 +75,7 @@ export const useSettingStore = defineStore('setting', () => {
   const depth = ref(2)
   const languageMixRate = ref(8)
   const floatingBallMode = ref<'avatar' | 'simple' | 'live2d'>('avatar')
-  const floatingBallEnabled = ref(true)
+  const floatingBallEnabled = ref(false)
   const floatingBallSize = ref(200) // 与后端默认 200 一致，避免冷启动窗口尺寸从 100 突变到 200
   const floatingBallOpacity = ref(1.0)
   const floatingBallBreathing = ref(false)
@@ -143,7 +143,7 @@ export const useSettingStore = defineStore('setting', () => {
     depth.value = ([1, 2, 3, 4] as number[]).includes(c.depth) ? c.depth : 2
     languageMixRate.value = (typeof c.language_mix_rate === 'number') ? Math.min(Math.max(c.language_mix_rate, 0), 30) : 8
     floatingBallMode.value = (c.floating_ball_mode as 'avatar' | 'simple' | 'live2d') || 'avatar'
-    floatingBallEnabled.value = c.floating_ball_enabled ?? true
+    floatingBallEnabled.value = c.floating_ball_enabled ?? false
     floatingBallSize.value = c.floating_ball_size ?? 200
     floatingBallOpacity.value = c.floating_ball_opacity ?? 1.0
     floatingBallBreathing.value = c.floating_ball_breathing ?? true

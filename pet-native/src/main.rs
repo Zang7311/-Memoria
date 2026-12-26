@@ -92,6 +92,16 @@ mod visual_tests {
     }
 
     #[test]
+    fn portrait_softens_only_the_outer_edge() {
+        let input = vec![255; 100 * 100 * 4];
+        let framed = frame_portrait(input, 100);
+        let alpha = |x: usize, y: usize| framed[(y * 100 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0);
+        assert!(alpha(1, 50) < alpha(3, 50));
+        assert_eq!(alpha(50, 50), 255);
+    }
+
+    #[test]
     fn positions_fit_negative_monitor_coordinates() {
         let area = RECT { left: -1920, top: -100, right: 0, bottom: 980 };
         assert_eq!(fit_position(-2100, 1200, 200, 300, &area), (-1920, 680));
@@ -479,6 +489,19 @@ fn frame_portrait(bgra: Vec<u8>, size: i32) -> Vec<u8> {
         let remain = 255 - u16::from(p[3]);
         for c in 0..4 {
             out[i + c] = (u16::from(p[c]) + (u16::from(out[i + c]) * remain + 127) / 255).min(255) as u8;
+        }
+    }
+    // 柔化外轮廓，中心肖像保持清晰。预乘通道同步衰减。
+    let feather = (size as f32 * 0.015).max(1.5);
+    for y in 0..side {
+        for x in 0..side {
+            let dx = x as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - center;
+            let k = ((outer - (dx * dx + dy * dy).sqrt()) / feather).clamp(0.0, 1.0);
+            let i = ((y * side + x) * 4) as usize;
+            for channel in &mut out[i..i + 4] {
+                *channel = (f32::from(*channel) * k).round() as u8;
+            }
         }
     }
     out

@@ -39,7 +39,8 @@ tauri-plugin-global-shortcut = "2"
 # Windows 系统调用：前台窗口检测（winuser/processthreadsapi/psapi）、注册表（winreg）
 winapi = { version = "0.3", features = [
     "winuser", "processthreadsapi", "psapi", "libloaderapi",
-    "winnt", "handleapi", "errhandlingapi", "minwindef", "windef", "winbase"
+    "winnt", "handleapi", "errhandlingapi", "minwindef", "windef", "winbase",
+    "synchapi", "winerror"
 ] }
 winreg = "0.52"
 # ==================== AI-7 配置与诊断 ====================

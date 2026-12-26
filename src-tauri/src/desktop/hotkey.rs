@@ -8,6 +8,7 @@
 use crate::error::AppError;
 use crate::types::RegisterHotkeyResponse;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::ShortcutState;
 
 /// 默认主热键（呼出/隐藏主窗口，可在设置页自定义）
 pub const DEFAULT_ACCELERATOR: &str = "Ctrl+Alt+L";
@@ -30,7 +31,8 @@ pub fn register(app: &AppHandle, accelerator: &str) -> Result<RegisterHotkeyResp
 
     // ① 主窗口热键（可自定义）：呼出/隐藏主窗口
     if let Ok(acc) = accelerator.parse::<tauri_plugin_global_shortcut::Shortcut>() {
-        let result = shortcuts.on_shortcut(acc, move |app, _shortcut, _event| {
+        let result = shortcuts.on_shortcut(acc, move |app, _shortcut, event| {
+            if event.state != ShortcutState::Pressed { return; }
             if let Some(win) = app.get_webview_window("main") {
                 if win.is_visible().unwrap_or(false) {
                     let _ = win.hide();
@@ -50,15 +52,10 @@ pub fn register(app: &AppHandle, accelerator: &str) -> Result<RegisterHotkeyResp
     // ② 悬浮球显隐（固定 Ctrl+Alt+B，不与主热键冲突时注册）
     if accelerator != BALL_TOGGLE_ACCELERATOR {
         if let Ok(acc) = BALL_TOGGLE_ACCELERATOR.parse::<tauri_plugin_global_shortcut::Shortcut>() {
-            let result = shortcuts.on_shortcut(acc, move |app, _shortcut, _event| {
-                if let Some(ball) = app.get_webview_window("floating-ball") {
-                    if ball.is_visible().unwrap_or(false) {
-                        let _ = ball.hide();
-                    } else {
-                        let _ = ball.set_always_on_top(true);
-                        let _ = ball.show();
-                    }
-                    let _ = app.emit("floating-ball-toggled", ());
+            let result = shortcuts.on_shortcut(acc, move |app, _shortcut, event| {
+                if event.state != ShortcutState::Pressed { return; }
+                if let Err(e) = crate::desktop::pet_manager::toggle_pet_visibility(app.clone()) {
+                    log::warn!("[pet] 快捷键切换失败：{e}");
                 }
             });
             if let Err(e) = result {
@@ -70,10 +67,11 @@ pub fn register(app: &AppHandle, accelerator: &str) -> Result<RegisterHotkeyResp
     // ③ 悬浮球快速提问（固定 Ctrl+Alt+Q）：显示悬浮球并通知其打开提问卡
     if accelerator != BALL_ASK_ACCELERATOR {
         if let Ok(acc) = BALL_ASK_ACCELERATOR.parse::<tauri_plugin_global_shortcut::Shortcut>() {
-            let result = shortcuts.on_shortcut(acc, move |app, _shortcut, _event| {
-                if let Some(ball) = app.get_webview_window("floating-ball") {
-                    let _ = ball.set_always_on_top(true);
-                    let _ = ball.show();
+            let result = shortcuts.on_shortcut(acc, move |app, _shortcut, event| {
+                if event.state != ShortcutState::Pressed { return; }
+                if let Err(e) = crate::desktop::pet_manager::select(app, crate::desktop::pet_manager::PetStyle::Ball) {
+                    log::warn!("[pet] 快速提问切换失败：{e}");
+                    return;
                 }
                 let _ = app.emit("ball-hotkey-ask", ());
             });

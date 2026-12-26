@@ -13,15 +13,13 @@ import VBILSettings from '../../views/VBILSettings.vue'
 import { useMilestoneStore } from '../../stores/milestoneStore'
 import { useSettingStore } from '../../stores/settingStore'
 import { toastErr, toastOk } from '../../utils/toast'
-import { nativePetConfig, nativePetRestart, nativePetStatus, nativePetSync, saveUiImage, type NativePetStatus } from '../../utils/tauri'
-import { useDesktopStore } from '../../stores/desktopStore'
+import { nativePetConfig, nativePetRestart, nativePetStatus, setPetStyle, saveUiImage, type NativePetStatus } from '../../utils/tauri'
 import { ensureSettingsLoaded } from './shared'
 import { registerSettingsDraft } from './drafts'
 
 const props = withDefaults(defineProps<{ section?: 'chat' | 'appearance' }>(), { section: 'appearance' })
 const setting = useSettingStore()
 const milestone = useMilestoneStore()
-const desktop = useDesktopStore()
 
 // ==================== 个性化 ====================
 const replyDepth = ref(2)
@@ -93,10 +91,11 @@ async function resetBallPosition() {
   toastOk('位置已重置（下次启动生效）')
 }
 
-// 圆球只有两种样子；Live2D 是另一种「形态」，不在这里选
+// WebView 形态保留旧版 Live2D，便于使用已有配置。
 const BALL_MODES = [
   { id: 'avatar', label: '头像' },
   { id: 'simple', label: '纯文字' },
+  { id: 'live2d', label: 'Live2D（旧版）' },
 ]
 function onBallMode(id: string) {
   setting.floatingBallMode = id as 'avatar' | 'simple' | 'live2d'
@@ -171,37 +170,21 @@ async function onPetStyle(id: string) {
   if (switchingPet.value) return
   switchingPet.value = true
   const style = id as PetStyle
-  const previous = [setting.nativePetEnabled, setting.floatingBallEnabled] as const
-  setting.nativePetEnabled = style === 'live2d'
-  setting.floatingBallEnabled = style === 'ball'
   try {
-    await setting.update({
-      native_pet_enabled: setting.nativePetEnabled,
-      floating_ball_enabled: setting.floatingBallEnabled,
-    })
+    await setPetStyle(style === 'live2d' ? 'native' : style)
+    await setting.loadConfig()
+    await refreshNativePet()
+    nativePetMsg.value = ''
+    if (style === 'live2d' && !nativePet.value?.running) {
+      toastErr(nativePet.value?.message || '独立桌宠未启动')
+    } else {
+      toastOk(style === 'live2d' ? '已启动独立桌宠' : style === 'ball' ? '已切换到圆球桌宠' : '已隐藏桌宠')
+    }
   } catch (e) {
-    ;[setting.nativePetEnabled, setting.floatingBallEnabled] = previous
+    toastErr(`切换失败：${e}`)
+    await setting.loadConfig().catch(() => {})
+  } finally {
     switchingPet.value = false
-    toastErr(`保存失败：${e}`)
-    return
-  }
-  // 桌宠进程：配置开着就拉起，关着就收掉（同一只不会开出第二份）
-  try {
-    nativePet.value = await nativePetSync()
-    nativePetMsg.value = nativePet.value?.message ?? ''
-  } catch (e) {
-    nativePetMsg.value = `切换失败：${e}`
-    toastErr(nativePetMsg.value)
-  }
-  // 圆球窗口：只有选「圆球」时才显示
-  try {
-    await desktop.setFloatingBallVisibility(style === 'ball')
-  } catch { /* 悬浮球窗口没建好时忽略 */ }
-  switchingPet.value = false
-  if (style === 'live2d' && !nativePet.value?.running) {
-    toastErr(nativePetMsg.value || '独立桌宠未启动，请检查程序状态')
-  } else {
-    toastOk(style === 'live2d' ? '已启动独立桌宠' : style === 'ball' ? '已切换到圆球桌宠' : '已隐藏桌宠')
   }
 }
 
@@ -443,7 +426,7 @@ onMounted(async () => {
       <!-- 圆球桌宠 -->
       <template v-else-if="petStyle === 'ball'">
         <AppField label="样子">
-          <AppTabs :items="BALL_MODES" :model-value="setting.floatingBallMode === 'simple' ? 'simple' : 'avatar'" @update:model-value="onBallMode" />
+          <AppTabs :items="BALL_MODES" :model-value="setting.floatingBallMode" @update:model-value="onBallMode" />
         </AppField>
         <AppField label="大小（像素）">
           <AppTabs :items="SIZE_ITEMS" :model-value="String(setting.floatingBallSize)" @update:model-value="onBallSize" />

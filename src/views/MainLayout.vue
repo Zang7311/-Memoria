@@ -13,6 +13,7 @@ import GoalsPanel from '../components/GoalsPanel.vue'
 import AuditPanel from '../components/AuditPanel.vue'
 import AppStatusDot from '../components/ui/AppStatusDot.vue'
 import { confirmDialog } from '../utils/dialog'
+import { toastErr } from '../utils/toast'
 import TheIcon from '../components/TheIcon.vue'
 import SettingView from './SettingView.vue'
 import { useGoalStore } from '../stores/goalStore'
@@ -23,7 +24,6 @@ import { useChatStore } from '../stores/chatStore'
 import { assetUrl, isImagePath } from '../utils/tauri'
 import { broadcastDrop, installWindowFileDrop } from '../utils/fileDrop'
 import { listen } from '@tauri-apps/api/event'
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 
 const setting = useSettingStore()
 const desktop = useDesktopStore()
@@ -128,6 +128,8 @@ function routeLabel(r: { source: string; easy: boolean; needs_vision: boolean; m
 /** 桌面文件拖到窗口上时的提示层 */
 const dropActive = ref(false)
 let uninstallDrop: (() => void) | null = null
+let unlistenPet: (() => void) | null = null
+let petStatusTimer: number | undefined
 
 watch(
   () => chat.activeSessionId,
@@ -138,6 +140,8 @@ watch(
 onUnmounted(() => {
   goals.dispose()
   uninstallDrop?.()
+  unlistenPet?.()
+  if (petStatusTimer) window.clearInterval(petStatusTimer)
 })
 
 onMounted(() => {
@@ -145,12 +149,13 @@ onMounted(() => {
     goals.error = String(reason)
   })
   desktop.loadMonitorRules().catch(() => {})
-  // 悬浮球状态与后端同步，避免按钮状态和窗口真实可见性对不上
-  WebviewWindow.getByLabel('floating-ball')
-    .then(async (ball) => {
-      if (ball) desktop.floatingBallVisible = await ball.isVisible().catch(() => false)
-    })
-    .catch(() => {})
+  listen('floating-ball-toggled', async () => {
+    await desktop.refreshPetVisibility().catch(() => {})
+    await setting.loadConfig().catch(() => {})
+  }).then(unlisten => { unlistenPet = unlisten }).catch(() => {})
+  // 原生桌宠也可从自己的右键菜单退出，定期读取实际状态。
+  void desktop.refreshPetVisibility().catch(() => {})
+  petStatusTimer = window.setInterval(() => void desktop.refreshPetVisibility().catch(() => {}), 5000)
   sync.init().catch(() => {})
   chat.init().catch(() => {})
   // 悬浮球面板「设置…」→ 打开设置页
@@ -175,8 +180,13 @@ async function onDeleteSession(id: string) {
   if (ok) await chat.deleteSession(id).catch(() => {})
 }
 
-async function toggleFloatingBall() {
-  await desktop.setFloatingBallVisibility(!desktop.floatingBallVisible)
+async function toggleDesktopPet() {
+  try {
+    await desktop.togglePetVisibility()
+    await setting.loadConfig()
+  } catch (e) {
+    toastErr(`切换桌宠失败：${e}`)
+  }
 }
 
 function openSettings() {
@@ -234,9 +244,9 @@ function openSettings() {
 
       <button
         class="rbtn"
-        :class="{ on: desktop.floatingBallVisible }"
-        title="悬浮球"
-        @click="toggleFloatingBall"
+        :class="{ on: desktop.petVisible }"
+        title="显示或隐藏桌宠"
+        @click="toggleDesktopPet"
       >
         <TheIcon name="floating" :size="18" />
       </button>

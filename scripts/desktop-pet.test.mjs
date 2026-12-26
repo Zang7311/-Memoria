@@ -95,3 +95,13 @@ test('前后端设置与默认形象一致：桌宠默认头像，可关闭自�
   assert.match(appearance, /floating_ball_chatter/)
   assert.match(appearance, /偶尔自言自语/)
 })
+
+test('桌宠窗口由后端控制，Live2D 成功前保留头像', () => {
+  const ball = readFileSync(new URL('src/components/FloatingBall.vue', root), 'utf8')
+  assert.doesNotMatch(ball, /watch\(enabled,/)
+  assert.match(ball, /status === 'success'[\s\S]*?live2dReady\.value = true/)
+  assert.match(ball, /v-show="!live2dReady"/)
+  const manager = readFileSync(new URL('src-tauri/src/desktop/pet_manager.rs', root), 'utf8')
+  assert.match(manager, /toggle_pet_visibility/)
+  assert.match(manager, /another_pet_running/)
+})

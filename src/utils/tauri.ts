@@ -477,6 +477,18 @@ export function setFloatingBallVisibility(visible: boolean): Promise<void> {
   return invoke('set_floating_ball_visibility', { request: { visible } })
 }
 
+export function setPetStyle(style: 'native' | 'ball' | 'off'): Promise<void> {
+  return invoke('set_pet_style', { style })
+}
+
+export function getPetVisibility(): Promise<boolean> {
+  return invoke('get_pet_visibility')
+}
+
+export function togglePetVisibility(): Promise<boolean> {
+  return invoke('toggle_pet_visibility')
+}
+
 // ==================== v0.6 悬浮球重构：鼠标穿透 ====================
 
 /** 切换悬浮球鼠标穿透（开启后窗口忽略鼠标事件，托盘菜单可恢复），返回最新状态 */

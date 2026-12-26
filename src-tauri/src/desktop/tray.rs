@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub fn init_tray(app: &AppHandle) {
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)
         .expect("创建托盘菜单失败");
-    let ball = MenuItem::with_id(app, "ball", "悬浮球模式", true, None::<&str>)
+    let ball = MenuItem::with_id(app, "ball", "显示/隐藏桌宠", true, None::<&str>)
         .expect("创建托盘菜单失败");
     let pause = MenuItem::with_id(app, "pause", "暂停监测", true, None::<&str>)
         .expect("创建托盘菜单失败");
@@ -79,16 +79,8 @@ fn show_main_window(app: &AppHandle) {
 
 /// 切换悬浮球显示/隐藏（悬浮球窗口由 setup 创建，label = "floating-ball"）
 fn toggle_floating_ball(app: &AppHandle) {
-    if let Some(ball) = app.get_webview_window("floating-ball") {
-        if ball.is_visible().unwrap_or(false) {
-            let _ = ball.hide();
-        } else {
-            // 显示前强制置顶（防主窗口激活后悬浮球置顶位丢失被盖）
-            let _ = ball.set_always_on_top(true);
-            let _ = ball.show();
-            let _ = ball.set_focus();
-        }
-        let _ = app.emit("floating-ball-toggled", ());
+    if let Err(e) = crate::desktop::pet_manager::toggle_pet_visibility(app.clone()) {
+        log::warn!("[pet] 切换桌宠失败：{e}");
     }
 }
 
