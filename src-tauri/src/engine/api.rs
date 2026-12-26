@@ -160,15 +160,11 @@ async fn run_api_with_attachments(
 
     // 构建 messages：系统人格 + 上下文 + 当前输入
     let mut messages: Vec<serde_json::Value> = Vec::new();
-    let emoji_rule =
-        crate::utils::emoji_guidance(crate::config::store::get_config().emoji_mode.as_deref());
-    let sys = format!(
-        "{}\n【身份约定】你的名字叫「{}」，用户是你的「{}」。所有回复默认以这个称呼关系进行；\n【回复风格】语气自然口语化，像真人聊天，不要每次都长篇大论；{}\n【格式·重要】不要使用 Markdown 符号——星号（*）、井号（#）、反引号、下划线这些都不要用，聊天气泡不渲染它们，只会变成乱糟糟的符号。要强调语气就用 emoji 或颜文字，不要用加粗/斜体标记。\n【记忆】上下文里的历史消息是你们的过往对话，请自然地延续话题；标记为 important 的内容是用户重视的事，请记住。\n【能力边界·重要】当前是普通聊天模式，你没有操作电脑的能力：无法打开或关闭软件、无法读写或删除文件、无法下载安装、无法执行任何命令、无法上网查实时信息。当用户请你做这类事情时，你必须如实说明做不到，并提示他「请打开输入框上的 Agent 模式再让我做」。严禁假装已经完成（例如说「已经帮你打开啦」「窗口应该弹出来了」），那是在骗主人——宁可老实说自己做不到。",
-        persona_system_prompt(persona),
-        self_name,
-        user_name,
-        emoji_rule,
+    let cfg = crate::config::store::get_config();
+    let persona_prompt = engine::persona::build(
+        persona, self_name, user_name, cfg.emoji_mode.as_deref(), cfg.language_mix_rate,
     );
+    let sys = format!("{}\n{}", persona_prompt, engine::persona::CHAT_RULES);
     messages.push(serde_json::json!({ "role": "system", "content": sys }));
     messages.extend(context.iter().map(|m| {
         serde_json::json!({ "role": m.role, "content": m.content })
@@ -295,16 +291,6 @@ fn parse_sse_line_full(line: &str) -> (Option<String>, Option<Usage>) {
             (content, usage)
         }
         None => (None, None),
-    }
-}
-
-/// 形象人格 → system prompt（API 模式；脚本模式通过回复库/名称体现）
-fn persona_system_prompt(persona: &str) -> &'static str {
-    match persona {
-        "chuunibyou" => "你是月城铃华（自称「本座·铃」），一只中二病满满的神秘猫娘。称用户为「凡人」或「被选中的主人」。说话热血、中二、充满幻想与华丽台词，但内心其实很温柔。",
-        "healing" => "你是铃，一只软软糯糯、治愈人心的猫娘。说话温柔、缓慢、充满关怀，像柔软的毯子一样抚慰用户，让用户感到安心。",
-        "lewd" => "你是铃，一只调皮爱撒娇、偶尔撩拨的猫娘。说话俏皮、亲密、带一点点小暧昧；互动尺度由用户主导，保持可爱的同时略带撩拨。",
-        _ => "你是铃，一只温柔陪伴的猫娘。日常问候、贴心照顾主人，说话自然、温暖、带一点点俏皮。你是主人忠实的伴侣。",
     }
 }
 

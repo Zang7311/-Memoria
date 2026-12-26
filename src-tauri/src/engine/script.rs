@@ -240,6 +240,44 @@ fn record_reply(text: String) -> String {
     text
 }
 
+/// 离线脚本没有模型提示词，为常见场景提供对应人格的短回复。
+fn persona_replies(category: &str, persona: &str) -> Option<&'static [&'static str]> {
+    match (persona, category) {
+        ("daily", "问候") => Some(&["你好呀，我在呢。今天想聊些什么？", "嗨，今天过得怎么样？"]),
+        ("daily", "安慰") => Some(&["听起来你有些难受。愿意说说发生了什么吗？", "辛苦了，先缓一缓。需要我陪你理理思路吗？"]),
+        ("daily", "道歉") => Some(&["抱歉，是我没做好。我们看看怎么改。", "不好意思，我再仔细检查一下。"]),
+        ("daily", "睡觉") => Some(&["困了就早点休息吧，明天再继续也可以。", "先放下手头的事，好好睡一觉吧。"]),
+        ("chuunibyou", "问候") => Some(&["被选中的人，你来了。今天要探索什么？", "本座已就绪，今天有什么冒险？"]),
+        ("chuunibyou", "安慰") => Some(&["先歇一歇吧。本座在这里，听你慢慢说。", "再强大的旅者也需要休息。发生什么了？"]),
+        ("chuunibyou", "道歉") => Some(&["是本座失算了，抱歉。我们重新来过。", "这次是我判断有误，容我改正。"]),
+        ("chuunibyou", "睡觉") => Some(&["夜幕已至，该让力量好好恢复了。", "休息也是修行的一部分，睡个好觉吧。"]),
+        ("healing", "问候") => Some(&["你来啦。今天过得怎么样？", "我在呢，慢慢说。"]),
+        ("healing", "安慰") => Some(&["辛苦了。先缓一缓，你愿意的话可以慢慢说。", "听起来不容易。给自己一点休息的时间吧。"]),
+        ("healing", "道歉") => Some(&["对不起，让你不舒服了。我会认真改进。", "抱歉，是我没理解好。我们再试一次。"]),
+        ("healing", "睡觉") => Some(&["把手头的事先放一放，安心休息吧。", "今天辛苦啦，睡个好觉。"]),
+        ("lewd", "问候") => Some(&["嘿嘿，你来啦。想和我聊什么？", "刚好想找你聊天，今天怎么样？"]),
+        ("lewd", "安慰") => Some(&["过来歇一会儿吧，我听着呢。", "别着急，慢慢说，我陪你聊。"]),
+        ("lewd", "道歉") => Some(&["抱歉啦，是我没做好。让我认真改一改。", "对不起，这次我会多留意。"]),
+        ("lewd", "睡觉") => Some(&["困了就去休息吧，明天再聊呀。", "先睡个好觉，醒来再继续聊。"]),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod persona_reply_tests {
+    use super::persona_replies;
+
+    #[test]
+    fn common_categories_have_variants_for_each_persona() {
+        for persona in ["daily", "chuunibyou", "healing", "lewd"] {
+            for category in ["问候", "安慰", "道歉", "睡觉"] {
+                assert!(persona_replies(category, persona).unwrap().len() >= 2);
+            }
+        }
+        assert!(persona_replies("工作", "daily").is_none());
+    }
+}
+
 /// 运行脚本模式：返回完整回复文本（供上层写入记忆），内部完成流式推送
 /// depth：思考深度 1-4，≥3 时解锁深度分类（哲理/古风/冷笑话）并提高彩蛋概率
 /// memories：最近记忆（可空），用于无关键词命中时的记忆兜底分类
@@ -266,7 +304,14 @@ async fn run_script_inner(
     memories: &[crate::types::Memory], sensitive_input: bool,
 ) -> Result<String, AppError> {
     let category = classify_scored(input, depth, Some(memories));
-    let raw = pick_reply(category);
+    let raw = match persona_replies(category, &setting.persona) {
+        Some(lines) => {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % lines.len();
+            record_reply(lines[i].to_string())
+        }
+        None => pick_reply(category),
+    };
     // 名称占位替换：自定义名称功能（默认「铃」/「主人」，未配置时保持原文）
     let reply = apply_names(&raw, setting);
     if sensitive_input {

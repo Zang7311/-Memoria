@@ -85,10 +85,10 @@ pub async fn run_local(
 
     let (temperature, top_p, _) = engine::apply_depth(depth);
 
-    let mut messages: Vec<serde_json::Value> = context
-        .iter()
-        .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
-        .collect();
+    let cfg = crate::config::store::get_config();
+    let system = format!("{}\n{}", engine::persona::from_config(&cfg), engine::persona::CHAT_RULES);
+    let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
+    messages.extend(context.iter().map(|m| serde_json::json!({ "role": m.role, "content": m.content })));
     messages.push(serde_json::json!({ "role": "user", "content": input }));
 
     let body = serde_json::json!({

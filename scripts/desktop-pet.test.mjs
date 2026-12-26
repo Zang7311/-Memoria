@@ -18,6 +18,12 @@ function evaluate(source, filename, mocks = {}) {
 
 const pet = evaluate(readFileSync(fileURLToPath(new URL('src/utils/pet.ts', root)), 'utf8'), 'pet.ts')
 
+test('桌宠互动台词随人格切换，未知人格回退日常', () => {
+  assert.match(pet.pickPetLine('poke', () => 0, 'chuunibyou'), /被选中/)
+  assert.match(pet.pickPetLine('pat', () => 0, 'healing'), /温柔/)
+  assert.equal(pet.pickPetLine('sleep', () => 0, 'unknown'), pet.PET_LINES.sleep[0])
+})
+
 test('每类台词池都有内容且取到的是池里的句子', () => {
   for (const kind of Object.keys(pet.PET_LINES)) {
     const line = pet.pickPetLine(kind)
@@ -85,6 +91,7 @@ test('前后端设置与默认形象一致：桌宠默认头像，可关闭自�
   assert.match(defaults, /floating_ball_chatter: true/)
   assert.match(readFileSync(new URL('src-tauri/src/types.rs', root), 'utf8'), /pub floating_ball_chatter: bool/)
   assert.match(readFileSync(new URL('src/stores/settingStore.ts', root), 'utf8'), /floatingBallChatter/)
-  assert.match(readFileSync(new URL('src/views/SettingView.vue', root), 'utf8'), /floating_ball_chatter/)
-  assert.match(readFileSync(new URL('src/views/SettingView.vue', root), 'utf8'), /桌宠（悬浮球）/)
+  const appearance = readFileSync(new URL('src/components/settings/PersonaSettings.vue', root), 'utf8')
+  assert.match(appearance, /floating_ball_chatter/)
+  assert.match(appearance, /偶尔自言自语/)
 })

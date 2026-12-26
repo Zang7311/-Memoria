@@ -96,7 +96,7 @@ function touch() {
   if (zzz.value) {
     zzz.value = false
     petState.value = 'idle'
-    say(pickPetLine('wake'))
+    say(pickPetLine('wake', Math.random, setting.persona))
   }
 }
 
@@ -134,7 +134,7 @@ async function startOsDrag() {
   if (osDragging) return
   osDragging = true
   petState.value = 'drag'
-  say(pickPetLine('drag'))
+  say(pickPetLine('drag', Math.random, setting.persona))
   try {
     await win.startDragging()
   } catch {
@@ -194,7 +194,7 @@ function backToIdle(delay: number) {
 function playPoke() {
   if (zzz.value) return
   petState.value = 'poke'
-  say(pickPetLine('poke'))
+  say(pickPetLine('poke', Math.random, setting.persona))
   backToIdle(420)
 }
 
@@ -204,7 +204,7 @@ function playPat() {
     return
   }
   petState.value = 'pat'
-  say(pickPetLine('pat'))
+  say(pickPetLine('pat', Math.random, setting.persona))
   backToIdle(950)
 }
 
@@ -230,7 +230,7 @@ function say(text: string) {
 async function dropAfterDrag() {
   petState.value = 'fall'
   backToIdle(560)
-  if (Math.random() < 0.5) say(pickPetLine('drop'))
+  if (Math.random() < 0.5) say(pickPetLine('drop', Math.random, setting.persona))
 }
 
 // ==================== 右键控制台 ====================
@@ -440,7 +440,7 @@ function maybeChatter() {
   if (!setting.floatingBallChatter) return
   if (petState.value !== 'idle' || panelOpen.value || askOpen.value || clickThrough.value || zzz.value) return
   // 深夜说贴心话，白天说日常话
-  say(pickChatterLine(new Date().getHours()))
+  say(pickChatterLine(new Date().getHours(), Math.random, setting.persona))
 }
 
 function maybeSleep() {
@@ -448,7 +448,7 @@ function maybeSleep() {
   if (Date.now() - lastActive < SLEEP_AFTER_MS) return
   zzz.value = true
   petState.value = 'sleep'
-  say(pickPetLine('sleep'))
+  say(pickPetLine('sleep', Math.random, setting.persona))
 }
 
 // ==================== 窗口事件 ====================

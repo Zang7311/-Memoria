@@ -37,7 +37,12 @@ const PERSONA_OPTIONS = [
   { id: 'lewd', label: '涩涩' },
 ]
 async function pickPersona(id: string) {
-  await setting.update({ persona: id }).catch((e) => toastErr(`切换人格失败：${e}`))
+  try {
+    await setting.update({ persona: id })
+    await nativePetConfig(setting.nativePetSpeech).catch(() => {})
+  } catch (e) {
+    toastErr(`切换人格失败：${e}`)
+  }
 }
 
 const personaBaseline = ref('')

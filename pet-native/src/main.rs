@@ -124,12 +124,40 @@ struct RunOpts {
     /// 父进程 PID：应用一退出桌宠就跟着关掉，不留一个没人管的孤儿进程
     parent_pid: Option<u32>,
     speech: Option<bool>,
+    persona: Option<String>,
 }
 
 static OPTS: std::sync::OnceLock<RunOpts> = std::sync::OnceLock::new();
 
 /// 冒不冒气泡（应用通过 cfg 帧同步；关掉后连点击/摸头的本地反应也不说话）
 static SPEECH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static PERSONA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn persona_code(name: &str) -> u8 {
+    match name {
+        "chuunibyou" => 1,
+        "healing" => 2,
+        "lewd" => 3,
+        _ => 0,
+    }
+}
+
+fn reaction(kind: &str) -> &'static str {
+    match (PERSONA.load(std::sync::atomic::Ordering::Relaxed), kind) {
+        (1, "poke") => "被选中的人，找本座有事吗？",
+        (1, "pat") => "哼，这份魔力还不错。",
+        (1, "sleep") => "力量暂时耗尽，容我休息片刻。",
+        (2, "poke") => "我在呢，慢慢说。",
+        (2, "pat") => "好温柔呀，谢谢你。",
+        (2, "sleep") => "有一点困了，先休息一下。",
+        (3, "poke") => "嘿嘿，想找我玩吗？",
+        (3, "pat") => "再摸一下嘛，嘿嘿。",
+        (3, "sleep") => "困啦，我先眯一会儿。",
+        (_, "poke") => "在呢，有什么事吗？",
+        (_, "pat") => "唔…好舒服。",
+        (_, _) => "有点困了…",
+    }
+}
 
 /// 向主程序报告实际渲染方式，附带进程号以忽略上次运行留下的状态。
 fn report_renderer(renderer: &str) {
@@ -168,6 +196,7 @@ fn parse_args() -> RunOpts {
                     _ => None,
                 });
             }
+            "--persona" => opts.persona = take(inline, &mut args),
             other => println!("[pet] 忽略不认识的参数：{other}"),
         }
     }
@@ -257,6 +286,8 @@ unsafe fn spawn_talk_listener(hwnd: HWND) {
                     println!("[pet] 冒气泡开关 → {}", if on { "开" } else { "关" });
                     // 窗口状态和绘制只在窗口线程访问。
                     PostMessageW(hwnd_addr as HWND, WM_APP_PET_SPEECH, on as WPARAM, 0);
+                } else if let Some(v) = payload.trim().strip_prefix("persona=") {
+                    PERSONA.store(persona_code(v), std::sync::atomic::Ordering::Relaxed);
                 }
                 continue;
             }
@@ -1146,7 +1177,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         // 长按已在定时器里处理
                         start_fall(p);
                     } else {
-                        say_for_pet(p, "在呢在呢～", 2.2, 0);
+                        say_for_pet(p, reaction("poke"), 2.2, 0);
                         start_fall(p);
                         println!("[pet] 单击说话");
                     }
@@ -1212,7 +1243,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     if p.dragging && !p.moved {
                         p.long_press_fired = true;
                         KillTimer(hwnd, 2);
-                        say_for_pet(p, "唔…好舒服", 2.5, 0);
+                        say_for_pet(p, reaction("pat"), 2.5, 0);
                         println!("[pet] 摸头");
                     }
                 }
@@ -1268,7 +1299,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     // 长时间无操作 → 睡（只有从 Idle 进来才说一次话，睡着之后不再重复）
                     if p.state == State::Idle && Instant::now().duration_since(p.last_active).as_secs() > SLEEP_AFTER_SECS {
                         p.state = State::Sleep;
-                        say_for_pet(p, "有点困了…", 2.5, 0);
+                        say_for_pet(p, reaction("sleep"), 2.5, 0);
                         p.state = State::Sleep;
                         println!("[pet] 打瞌睡");
                     }
@@ -1357,6 +1388,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
 fn main() {
     let _ = OPTS.set(parse_args());
     SPEECH_ON.store(OPTS.get().and_then(|o| o.speech).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+    PERSONA.store(OPTS.get().and_then(|o| o.persona.as_deref()).map(persona_code).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     unsafe {
         // 应用会自动拉起桌宠，用户又双击了快捷方式的话，留一只就够了
         if already_running() {

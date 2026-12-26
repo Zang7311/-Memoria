@@ -97,6 +97,12 @@ pub fn send_speech_enabled(enabled: bool) -> Result<(), String> {
 pub fn native_pet_config(speech: bool) -> Result<(), String> {
     // 桌宠没起来时发送会静默失败，不算错
     let _ = send_speech_enabled(speech);
+    let persona = config::store::get_config().persona;
+    if matches!(persona.as_str(), "daily" | "chuunibyou" | "healing" | "lewd") {
+        if let Ok(sock) = UdpSocket::bind("127.0.0.1:0") {
+            let _ = sock.send_to(format!("v1\tcfg\tpersona={persona}").as_bytes(), ("127.0.0.1", PET_PORT));
+        }
+    }
     Ok(())
 }
 
