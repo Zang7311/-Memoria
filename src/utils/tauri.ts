@@ -756,6 +756,8 @@ export interface NativePetStatus {
   exe_path: string
   /** 给用户看的一句话 */
   message: string
+  /** 实际渲染方式，尚未报告时为空 */
+  renderer: 'live2d' | 'frames' | 'png' | null
 }
 
 /** 查询原生桌宠状态 */

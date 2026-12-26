@@ -33,6 +33,17 @@ pub struct NativePetStatus {
     pub exe_path: String,
     /// 给用户看的一句话
     pub message: String,
+    /// 实际使用的渲染方式。未启动或尚未报告时为空。
+    pub renderer: Option<String>,
+}
+
+fn parse_renderer(report: &str, pid: u32) -> Option<String> {
+    let (reported_pid, renderer) = report.trim().split_once(':')?;
+    if reported_pid.parse::<u32>().ok()? != pid { return None; }
+    match renderer {
+        "live2d" | "frames" | "png" => Some(renderer.to_string()),
+        _ => None,
+    }
 }
 
 impl NativePetStatus {
@@ -43,6 +54,7 @@ impl NativePetStatus {
             found: false,
             exe_path: String::new(),
             message: "没找到桌宠程序（安装包里应该有 pet\\pet-native.exe）".to_string(),
+            renderer: None,
         }
     }
 
@@ -53,16 +65,20 @@ impl NativePetStatus {
             found: true,
             exe_path: exe.display().to_string(),
             message: "桌宠没在运行".to_string(),
+            renderer: None,
         }
     }
 
     fn running(exe: &Path, pid: u32) -> Self {
+        let renderer = std::fs::read_to_string(pet_data_dir().join("pet-renderer.txt"))
+            .ok().and_then(|s| parse_renderer(&s, pid));
         Self {
             running: true,
             pid: Some(pid),
             found: true,
             exe_path: exe.display().to_string(),
             message: format!("桌宠运行中（进程 {pid}）"),
+            renderer,
         }
     }
 }
@@ -211,6 +227,7 @@ pub fn stop() -> NativePetStatus {
         found: true,
         exe_path: String::new(),
         message: "桌宠已关闭".to_string(),
+        renderer: None,
     }
 }
 
@@ -257,6 +274,14 @@ pub fn native_pet_restart(app: AppHandle) -> Result<NativePetStatus, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_report_must_match_current_process() {
+        assert_eq!(parse_renderer("42:png", 42).as_deref(), Some("png"));
+        assert_eq!(parse_renderer("42:live2d", 43), None);
+        assert_eq!(parse_renderer("42:unknown", 42), None);
+        assert_eq!(parse_renderer("partial", 42), None);
+    }
 
     /// 配置目录拼出来的桌宠状态目录应该在配置目录下面（不是 exe 目录）
     #[test]

@@ -115,6 +115,15 @@ function onBallOpacity(id: string) {
 // ==================== 桌面伙伴（原生桌宠） ====================
 const nativePet = ref<NativePetStatus | null>(null)
 const nativePetMsg = ref('')
+const switchingPet = ref(false)
+const rendererLabel = computed(() => {
+  switch (nativePet.value?.renderer) {
+    case 'live2d': return 'Live2D 动态形象'
+    case 'frames': return '角色动画帧'
+    case 'png': return '静态 PNG 头像'
+    default: return '尚未确认'
+  }
+})
 
 async function refreshNativePet() {
   try {
@@ -142,7 +151,7 @@ async function restartNativePet() {
 // ==================== 桌宠形态（Live2D / 圆球 / 不显示） ====================
 type PetStyle = 'live2d' | 'ball' | 'off'
 const PET_STYLES = [
-  { id: 'live2d', label: 'Live2D 桌宠' },
+  { id: 'live2d', label: '独立桌宠' },
   { id: 'ball', label: '圆球桌宠' },
   { id: 'off', label: '不显示' },
 ]
@@ -154,7 +163,10 @@ const petStyle = computed<PetStyle>(() => {
 })
 /** 切换形态：两个开关互斥写回，再分别启停桌宠进程 / 圆球窗口 */
 async function onPetStyle(id: string) {
+  if (switchingPet.value) return
+  switchingPet.value = true
   const style = id as PetStyle
+  const previous = [setting.nativePetEnabled, setting.floatingBallEnabled] as const
   setting.nativePetEnabled = style === 'live2d'
   setting.floatingBallEnabled = style === 'ball'
   try {
@@ -163,6 +175,8 @@ async function onPetStyle(id: string) {
       floating_ball_enabled: setting.floatingBallEnabled,
     })
   } catch (e) {
+    ;[setting.nativePetEnabled, setting.floatingBallEnabled] = previous
+    switchingPet.value = false
     toastErr(`保存失败：${e}`)
     return
   }
@@ -172,14 +186,18 @@ async function onPetStyle(id: string) {
     nativePetMsg.value = nativePet.value?.message ?? ''
   } catch (e) {
     nativePetMsg.value = `切换失败：${e}`
+    toastErr(nativePetMsg.value)
   }
   // 圆球窗口：只有选「圆球」时才显示
   try {
     await desktop.setFloatingBallVisibility(style === 'ball')
   } catch { /* 悬浮球窗口没建好时忽略 */ }
-  toastOk(
-    style === 'live2d' ? '已切换到 Live2D 桌宠' : style === 'ball' ? '已切换到圆球桌宠' : '已隐藏桌宠',
-  )
+  switchingPet.value = false
+  if (style === 'live2d' && !nativePet.value?.running) {
+    toastErr(nativePetMsg.value || '独立桌宠未启动，请检查程序状态')
+  } else {
+    toastOk(style === 'live2d' ? '已启动独立桌宠' : style === 'ball' ? '已切换到圆球桌宠' : '已隐藏桌宠')
+  }
 }
 
 // ==================== 外观 ====================
@@ -350,9 +368,6 @@ onMounted(async () => {
 
 <template>
   <div class="page">
-    <!-- VBIL 虚拟形象（既有组件，样式留给它自己的批次） -->
-    <VBILSettings v-if="props.section === 'appearance'" />
-
     <!-- 个性化 -->
     <AppCard v-if="props.section === 'chat'" title="对话偏好">
       <AppField label="形象人格" hint="决定铃的说话风格，切换立即生效（API 模式下才用得到）。">
@@ -384,11 +399,12 @@ onMounted(async () => {
     <!-- 桌宠：形态三选一（Live2D 独立小窗 / 应用内圆球 / 不显示） -->
     <AppCard v-if="props.section === 'appearance'" title="桌宠">
       <p class="muted">
-        桌面上陪你工作的小铃。只有一种会跑：Live2D 是全身体、独立小窗；圆球是应用内的圆形小窗。两个都不会同时开。
+        选择独立桌宠或圆球。独立桌宠会根据已安装的素材使用 Live2D、动画帧或静态头像。
       </p>
       <AppField label="形态">
         <AppTabs :items="PET_STYLES" :model-value="petStyle" @update:model-value="onPetStyle" />
       </AppField>
+      <p v-if="switchingPet" class="muted" role="status">正在切换桌宠…</p>
 
       <!-- Live2D 桌宠 -->
       <template v-if="petStyle === 'live2d'">
@@ -407,7 +423,12 @@ onMounted(async () => {
             <AppStatusDot :state="nativePet?.running ? 'ok' : 'idle'" :text="nativePet?.running ? '运行中' : '未运行'" />
             <span v-if="nativePetMsg" class="muted">{{ nativePetMsg }}</span>
           </div>
+          <p v-if="nativePet?.running" class="muted">
+            当前形象：{{ rendererLabel }}
+            <template v-if="nativePet.renderer === 'png'">。动态形象需要对应的运行库和模型素材。</template>
+          </p>
           <div class="row">
+            <AppButton @click="refreshNativePet">刷新状态</AppButton>
             <AppButton :disabled="!setting.nativePetEnabled" @click="restartNativePet">重启桌宠</AppButton>
           </div>
         </template>
@@ -448,6 +469,11 @@ onMounted(async () => {
       <!-- 都不显示 -->
       <p v-else class="muted">两种形态都不显示；聊天、记忆和桌宠气泡联动都会跟着停。</p>
     </AppCard>
+
+    <details v-if="props.section === 'appearance'" class="custom-options">
+      <summary>外部虚拟形象互联（VBIL）</summary>
+      <VBILSettings />
+    </details>
 
     <!-- 外观 -->
     <AppCard v-if="props.section === 'appearance'" title="外观">
