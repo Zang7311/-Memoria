@@ -408,6 +408,7 @@ onMounted(async () => {
 
       <!-- Live2D 桌宠 -->
       <template v-if="petStyle === 'live2d'">
+        <p class="muted">单击互动，长按摸头，拖动调整位置。右键可调整大小和弹跳。开启鼠标穿透后，按 Ctrl+Alt+P 恢复。</p>
         <AppSwitch
           :model-value="setting.nativePetSpeech"
           label="冒气泡"

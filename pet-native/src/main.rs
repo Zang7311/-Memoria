@@ -37,6 +37,8 @@ use winapi::um::winuser::*;
 const PET_PORT: u16 = 46180;
 /// 自定义消息：收到一条聊天气泡（lparam = Box<ChatBubble> 裸指针）
 const WM_APP_PET_SAY: UINT = WM_APP + 21;
+const WM_APP_PET_SPEECH: UINT = WM_APP + 22;
+const CLICK_THROUGH_HOTKEY: i32 = 1;
 
 /// 应用推过来的一条气泡（主线程接管所有权，处理完 drop）
 struct ChatBubble {
@@ -57,6 +59,14 @@ const LONG_PRESS_MS: u32 = 700;
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+
+    #[test]
+    fn bubble_duration_is_bounded_and_handles_invalid_values() {
+        assert_eq!(bubble_seconds(f32::NAN), 6.0);
+        assert_eq!(bubble_seconds(f32::INFINITY), 6.0);
+        assert_eq!(bubble_seconds(-10.0), 1.0);
+        assert_eq!(bubble_seconds(100.0), 15.0);
+    }
 
     #[test]
     fn background_removal_preserves_interior_dark_details() {
@@ -113,6 +123,7 @@ struct RunOpts {
     data_dir: Option<std::path::PathBuf>,
     /// 父进程 PID：应用一退出桌宠就跟着关掉，不留一个没人管的孤儿进程
     parent_pid: Option<u32>,
+    speech: Option<bool>,
 }
 
 static OPTS: std::sync::OnceLock<RunOpts> = std::sync::OnceLock::new();
@@ -149,6 +160,13 @@ fn parse_args() -> RunOpts {
                 if let Some(v) = take(inline, &mut args) {
                     opts.parent_pid = v.trim().parse().ok();
                 }
+            }
+            "--speech" => {
+                opts.speech = take(inline, &mut args).and_then(|v| match v.as_str() {
+                    "0" => Some(false),
+                    "1" => Some(true),
+                    _ => None,
+                });
             }
             other => println!("[pet] 忽略不认识的参数：{other}"),
         }
@@ -237,15 +255,8 @@ unsafe fn spawn_talk_listener(hwnd: HWND) {
                     let on = v.trim() != "0";
                     SPEECH_ON.store(on, std::sync::atomic::Ordering::Relaxed);
                     println!("[pet] 冒气泡开关 → {}", if on { "开" } else { "关" });
-                    // 关掉的瞬间把正在显示的气泡清掉
-                    if !on {
-                        if let Some(p) = &mut PET {
-                            p.bubble.clear();
-                            p.bubble_until = None;
-                            p.state = State::Idle;
-                            draw_frame(p);
-                        }
-                    }
+                    // 窗口状态和绘制只在窗口线程访问。
+                    PostMessageW(hwnd_addr as HWND, WM_APP_PET_SPEECH, on as WPARAM, 0);
                 }
                 continue;
             }
@@ -261,9 +272,10 @@ unsafe fn spawn_talk_listener(hwnd: HWND) {
             if body.is_empty() {
                 continue;
             }
-            let boxed = Box::new(ChatBubble { text: body, ttl, mood });
+            let boxed = Box::into_raw(Box::new(ChatBubble { text: body, ttl, mood }));
             // 窗口先没了就没人接这个 Box，就地回收，别泄漏
-            if PostMessageW(hwnd_addr as HWND, WM_APP_PET_SAY, 0, Box::into_raw(boxed) as LPARAM) == 0 {
+            if PostMessageW(hwnd_addr as HWND, WM_APP_PET_SAY, 0, boxed as LPARAM) == 0 {
+                drop(Box::from_raw(boxed));
                 break;
             }
         }
@@ -856,23 +868,20 @@ unsafe fn draw_frame(p: &mut Pet) {
     }
 }
 
-unsafe fn say(text: &str, secs: f32) {
-    // 本地反应（点一下、摸头、打瞌睡）：开关关掉就完全不出气泡
+fn bubble_seconds(secs: f32) -> f32 {
+    if secs.is_finite() { secs.clamp(1.0, 15.0) } else { 6.0 }
+}
+
+unsafe fn say_for_pet(p: &mut Pet, text: &str, secs: f32, mood: u8) {
     if !SPEECH_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    say_with_mood(text, secs, 0);
-}
-
-/// 冒一条气泡，并按情绪给气泡上色（0 平静 / 1 开心 / 2 难过 / 3 生气 / 4 好奇）
-unsafe fn say_with_mood(text: &str, secs: f32, mood: u8) {
-    if let Some(p) = &mut PET {
-        p.bubble = text.to_string();
-        p.bubble_mood = mood;
-        p.bubble_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
-        p.state = State::Talk;
-        draw_frame(p);
-    }
+    let secs = bubble_seconds(secs);
+    p.bubble = text.to_string();
+    p.bubble_mood = mood;
+    p.bubble_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+    p.state = State::Talk;
+    draw_frame(p);
 }
 
 unsafe fn save_position(p: &Pet) {
@@ -1045,8 +1054,7 @@ unsafe fn load_position() -> Option<(i32, i32)> {
     Some((x, y))
 }
 
-unsafe fn start_fall() {
-    if let Some(p) = &mut PET {
+unsafe fn start_fall(p: &mut Pet) {
         let mut wr: RECT = std::mem::zeroed();
         GetWindowRect(p.hwnd, &mut wr);
         let area = monitor_work_area(MonitorFromWindow(p.hwnd, MONITOR_DEFAULTTONEAREST));
@@ -1055,13 +1063,30 @@ unsafe fn start_fall() {
             p.fall_v = 0.0;
             p.bounce_count = 0;
         }
+}
+
+/// 穿透期间通过快捷键恢复，避免桌宠失去鼠标入口。
+unsafe fn toggle_click_through(p: &mut Pet) {
+    if !p.click_through {
+        if RegisterHotKey(p.hwnd, CLICK_THROUGH_HOTKEY, (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT) as u32, 'P' as u32) == 0 {
+            say_for_pet(p, "快捷键被占用，无法开启穿透", 4.0, 0);
+            return;
+        }
+    } else {
+        UnregisterHotKey(p.hwnd, CLICK_THROUGH_HOTKEY);
     }
+    p.click_through = !p.click_through;
+    let ex = GetWindowLongW(p.hwnd, GWL_EXSTYLE) as u32;
+    let ex = if p.click_through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
+    SetWindowLongW(p.hwnd, GWL_EXSTYLE, ex as i32);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             if let Some(p) = &mut PET {
+                p.falling = false;
+                p.fall_v = 0.0;
                 p.dragging = true;
                 p.moved = false;
                 p.long_press_fired = false;
@@ -1106,23 +1131,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         WM_LBUTTONUP => {
+            let mut release = false;
             if let Some(p) = &mut PET {
                 if p.dragging {
-                    ReleaseCapture();
-                    KillTimer(hwnd, 2);
                     p.dragging = false;
+                    KillTimer(hwnd, 2);
+                    release = true;
                     if p.moved {
                         println!("[pet] 拖动结束");
                         // 松手后把下摆淡回来（掉落途中不重画，落地后逐帧淡入）
                         p.fade_target = 0.0;
-                        start_fall();
+                        start_fall(p);
                     } else if p.long_press_fired {
                         // 长按已在定时器里处理
+                        start_fall(p);
                     } else {
-                        say("在呢在呢～", 2.2);
+                        say_for_pet(p, "在呢在呢～", 2.2, 0);
+                        start_fall(p);
                         println!("[pet] 单击说话");
                     }
                 }
+            }
+            if release { ReleaseCapture(); }
+            0
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            if let Some(p) = &mut PET {
+                if p.dragging {
+                    p.dragging = false;
+                    p.fade_target = 0.0;
+                    KillTimer(hwnd, 2);
+                    start_fall(p);
+                }
+            }
+            0
+        }
+        WM_HOTKEY if wparam == CLICK_THROUGH_HOTKEY as WPARAM => {
+            if let Some(p) = &mut PET {
+                if p.click_through { toggle_click_through(p); }
             }
             0
         }
@@ -1141,7 +1187,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             } else {
                 msg.text.clone()
             };
-            say_with_mood(&shown, msg.ttl, msg.mood);
+            if let Some(p) = &mut PET {
+                say_for_pet(p, &shown, msg.ttl, msg.mood);
+            }
+            0
+        }
+        WM_APP_PET_SPEECH => {
+            let on = wparam != 0;
+            SPEECH_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+            if !on {
+                if let Some(p) = &mut PET {
+                    p.bubble.clear();
+                    p.bubble_until = None;
+                    p.state = State::Idle;
+                    draw_frame(p);
+                }
+            }
             0
         }
         WM_TIMER => {
@@ -1151,7 +1212,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     if p.dragging && !p.moved {
                         p.long_press_fired = true;
                         KillTimer(hwnd, 2);
-                        say("唔…好舒服", 2.5);
+                        say_for_pet(p, "唔…好舒服", 2.5, 0);
                         println!("[pet] 摸头");
                     }
                 }
@@ -1182,11 +1243,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                             } else {
                                 p.falling = false;
                                 p.fall_v = 0.0;
-                                save_position(p);
                                 println!("[pet] 落地停稳");
                             }
                         }
                         SetWindowPos(hwnd, HWND_TOPMOST, wr.left, y as i32, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        if !p.falling { save_position(p); }
                         return 0;
                     }
                     // 气泡超时
@@ -1207,7 +1268,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     // 长时间无操作 → 睡（只有从 Idle 进来才说一次话，睡着之后不再重复）
                     if p.state == State::Idle && Instant::now().duration_since(p.last_active).as_secs() > SLEEP_AFTER_SECS {
                         p.state = State::Sleep;
-                        say("有点困了…", 2.5);
+                        say_for_pet(p, "有点困了…", 2.5, 0);
                         p.state = State::Sleep;
                         println!("[pet] 打瞌睡");
                     }
@@ -1222,7 +1283,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 p.last_active = Instant::now();
                 let menu = CreatePopupMenu();
                 let ct_check = if p.click_through { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(menu, MF_STRING | ct_check, 1, wide("鼠标穿透").as_ptr());
+                AppendMenuW(menu, MF_STRING | ct_check, 1, wide("鼠标穿透（Ctrl+Alt+P 恢复）").as_ptr());
                 AppendMenuW(menu, MF_STRING, 2, wide("重置位置").as_ptr());
                 let bounce_check = if p.bounce_enabled { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(menu, MF_STRING | bounce_check, 7, wide("掉落时弹跳").as_ptr());
@@ -1249,10 +1310,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 DestroyMenu(menu);
                 match cmd {
                     1 => {
-                        p.click_through = !p.click_through;
-                        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                        let ex = if p.click_through { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
-                        SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+                        toggle_click_through(p);
                         println!("[pet] 穿透 = {}", p.click_through);
                     }
                     2 => {
@@ -1288,6 +1346,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         WM_DESTROY => {
+            UnregisterHotKey(hwnd, CLICK_THROUGH_HOTKEY);
             PostQuitMessage(0);
             0
         }
@@ -1297,6 +1356,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
 
 fn main() {
     let _ = OPTS.set(parse_args());
+    SPEECH_ON.store(OPTS.get().and_then(|o| o.speech).unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
     unsafe {
         // 应用会自动拉起桌宠，用户又双击了快捷方式的话，留一只就够了
         if already_running() {

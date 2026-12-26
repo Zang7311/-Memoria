@@ -161,6 +161,8 @@ pub fn start(app: &AppHandle) -> Result<NativePetStatus, AppError> {
         .arg(&data_dir)
         .arg("--parent-pid")
         .arg(std::process::id().to_string())
+        .arg("--speech")
+        .arg(if config::store::get_config().native_pet_speech { "1" } else { "0" })
         .stdin(Stdio::null());
     match std::fs::File::create(&log_path) {
         Ok(file) => {
